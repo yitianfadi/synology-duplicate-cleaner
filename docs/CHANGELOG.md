@@ -41,7 +41,7 @@
 
 **字幕任务可删除 + 时间格式统一**（当前最新）
 
-- 字幕页「字幕 → 任务」新增：任务行**删除**按钮、工具栏**删除所选**、**清空已完成**、**清空失败/取消**（对应状态为 0 时置灰）。
+- 字幕页「字幕 → 任务」新增：任务行**删除**按钮、「失败任务」面板每张卡片的**删除**按钮、工具栏**删除所选**、**清空已完成**、**清空失败/取消**（对应状态为 0 时置灰）。
 - 只能删除已结束任务（`done` / `failed` / `cancelled`；`skipped` 属 done）；排队/执行中/已暂停必须先取消，接口返回 400。
 - **只删除任务记录与任务目录里的字幕副本**；已写回视频目录的 `.srt` 永不删除。清空失败/取消后不能再重试。
 - 接口：`POST /api/subtitles/batch-actions` 支持 `{"action":"delete","job_ids":[...]}`（≤200）；新增 `POST /api/subtitles/clear-finished`（`{"scope":"done|failed|cancelled|failed_cancelled|finished|all"}`，单次 ≤500）；`GET /api/subtitles/queue` 增加 `done_total` / `failed_total`；任务快照增加 `deletable`。

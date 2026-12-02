@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-02T22:08:53+0800",
+  "generated_at": "2026-12-02T22:29:34+0800",
   "summary": {
     "PASS": 266,
     "FAIL": 0,
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 933 tests in 229.175s"
+      "detail": "Ran 933 tests in 245.504s"
     },
     {
       "id": "BE-NO-AUTODELETE",

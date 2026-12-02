@@ -1897,6 +1897,7 @@ def check_frontend():
           and ("/api/subtitles/clear-finished" in subtitle_jobs_src)
           and ("failed_cancelled" in subtitle_jobs_src)
           and ("subtitleJobDeletable" in subtitle_jobs_src)
+          and (subtitle_jobs_src.count("subtitleDeleteJobs([job.job_id])") >= 2)
           and ("subtitleBulkDeleteBtn" in
                read(os.path.join(js_dir, "state.js")))
           and ("subtitleClearDoneBtn" in

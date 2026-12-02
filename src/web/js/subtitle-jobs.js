@@ -207,6 +207,14 @@ function renderSubtitleFailures(data) {
       subtitleRetryJob(job, true);
     });
     actions.appendChild(forceBtn);
+    // v0069：失败任务面板也能直接删除记录（只删记录与任务目录，不删视频旁字幕）
+    var deleteBtn = el('button', {
+      className: 'btn btn-danger-ghost btn-sm', attrs: { type: 'button' }, text: '删除'
+    });
+    deleteBtn.addEventListener('click', function () {
+      subtitleDeleteJobs([job.job_id]);
+    });
+    actions.appendChild(deleteBtn);
     card.appendChild(actions);
     els.subtitleFailuresList.appendChild(card);
   });
