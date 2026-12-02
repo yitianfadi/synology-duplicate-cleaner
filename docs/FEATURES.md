@@ -1,6 +1,6 @@
 # 功能总览（按功能 / 关键词检索）
 
-> 基线版本 **1.1.0-0068**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
+> 基线版本 **1.1.0-0069**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
 > 只看安装与使用：[README](../README.md)；看历史版本：[CHANGELOG](CHANGELOG.md)；看接口细节：各 `*_CONTRACT.md`。
 
 ## 0. 关键词速查表
@@ -125,7 +125,7 @@
 
 ## 4. 字幕（ASR / 翻译 / 批量）
 
-**关键词**：字幕、subtitle、ASR、语音识别、Whisper、WhisperLiveKit、OpenAI 兼容、LLM、翻译、双语、srt、vtt、批量、目录监控、失败重试、音轨选择。
+**关键词**：字幕、subtitle、ASR、语音识别、Whisper、WhisperLiveKit、OpenAI 兼容、LLM、翻译、双语、srt、vtt、批量、目录监控、失败重试、音轨选择、删除任务、清空已完成、delete、clear。
 
 | 功能 | 入口 / 接口 | 说明 | 文档 |
 |---|---|---|---|
@@ -133,6 +133,7 @@
 | 翻译 | `POST /api/subtitles/{id}/translate` | 默认译文；LLM 翻译；双语输出 | 同上 |
 | 批量 / 目录 | `POST /api/subtitles/batch` | 目录递归、批次组、补翻译、进度、取消剩余、强制删除 | [SUBTITLE_BATCH_CONTRACT](SUBTITLE_BATCH_CONTRACT.md) |
 | 队列与并发 | `GET /api/subtitles/queue`、任务页设置 | 并发 1–4（默认 1）、已完成保留上限 20–1000（默认 200） | 同上 §23 |
+| 删除任务 | 任务页「删除」/「删除所选」/「清空已完成」/「清空失败·取消」；`POST /api/subtitles/batch-actions`（`action=delete`）、`POST /api/subtitles/clear-finished` | 仅已完成/失败/已取消可删；只删任务记录与任务目录，**保留视频旁字幕** | [SUBTITLE_BATCH_CONTRACT §25](SUBTITLE_BATCH_CONTRACT.md) |
 | 失败分类与重试 | 任务明细 | 分类 `timeout/network/provider/internal` 等；自动重试次数 0–3 | [SUBTITLE_ASR_V2_CONTRACT](SUBTITLE_ASR_V2_CONTRACT.md) |
 | 音轨 / 负载 / 监控 | `subtitle_audio_*`、`subtitle_max_load`、`subtitle_watch_*` | 指定音轨、目录监控（轮询）、负载阈值 | 同上 |
 | 连接测试 | `POST /api/subtitles/test` | ASR/LLM 连通性与模型列表 | [SUBTITLE_CONTRACT](SUBTITLE_CONTRACT.md) |

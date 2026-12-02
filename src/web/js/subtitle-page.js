@@ -575,7 +575,9 @@ function renderVideoRow(item) {
   });
   var meta = [
     el('span', { className: 'subtitle-video-size', text: fmtBytes(item.size) }),
-    el('span', { className: 'muted', text: item.modified_at || '' }),
+    item.modified_at
+      ? el('span', { className: 'muted', text: fmtDateTime(item.modified_at) })
+      : null,
     item.has_source_srt
       ? el('span', { className: 'badge badge-green', text: '已有字幕' })
       : el('span', { className: 'badge badge-gray', text: '无字幕' })

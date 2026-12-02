@@ -186,7 +186,7 @@ function renderSubtitleFailures(data) {
     if (job.attempt) { bits.push('已重试 ' + job.attempt + ' 次'); }
     if (job.retryable) { bits.push('可重试'); }
     if (job.skipped) { bits.push('无语音已跳过'); }
-    if (job.finished_at) { bits.push('失败于 ' + job.finished_at); }
+    if (job.finished_at) { bits.push('失败于 ' + fmtDateTime(job.finished_at)); }
     card.appendChild(head);
     card.appendChild(el('div', { className: 'subtitle-failure-meta' }, [
       el('span', { text: job.message || error.message || '' }),
@@ -275,7 +275,7 @@ export async function loadSubtitleWatchStatus() {
                 '目录 ' + ((watch.dirs || []).length) + ' 个',
                 '间隔 ' + (watch.interval_sec || 0) + ' 秒'];
     if (watch.last_scan_at) {
-      bits.push('上次扫描 ' + watch.last_scan_at
+      bits.push('上次扫描 ' + fmtDateTime(watch.last_scan_at)
         + (watch.last_result && watch.last_result.enqueued
           ? '（入队 ' + watch.last_result.enqueued + '）' : ''));
     }
@@ -356,6 +356,17 @@ export function subtitleBulkCountUpdate() {
     els.subtitleSelectAll.indeterminate = selected > 0
       && selected < selectable.length;
   }
+  // v0069：删除所选只对终态任务生效
+  if (els.subtitleBulkDeleteBtn) {
+    var deletable = list.filter(function (job) {
+      return job && job.job_id && subtitleSelectedSet().has(job.job_id)
+        && subtitleJobDeletable(job);
+    }).length;
+    els.subtitleBulkDeleteBtn.disabled = deletable === 0;
+    els.subtitleBulkDeleteBtn.textContent = deletable
+      ? '删除所选（' + deletable + '）' : '删除所选';
+  }
+  updateSubtitleClearButtons();
 }
 
 function subtitleToggleSelection(job, checked) {
@@ -383,6 +394,21 @@ export async function subtitleBulkAction(action) {
     toast('请先勾选要操作的任务。', 'info', 3000);
     return;
   }
+  if (action === 'delete') {
+    var list = state.subtitleJobs.list || [];
+    var deletable = ids.filter(function (id) {
+      for (var i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].job_id === id) { return subtitleJobDeletable(list[i]); }
+      }
+      return false;
+    });
+    if (!deletable.length) {
+      toast('只能删除已完成、失败或已取消的任务；进行中的任务请先取消。', 'info', 4000);
+      return;
+    }
+    await subtitleDeleteJobs(deletable);
+    return;
+  }
   if (action === 'cancel') {
     var ok = await confirmDialog({
       title: '批量取消 ' + ids.length + ' 个任务？',
@@ -402,6 +428,126 @@ export async function subtitleBulkAction(action) {
     if (action === 'retry') { await loadSubtitleFailures(); }
   } catch (err) {
     toast(errorMessage(err, '批量操作失败，请稍后重试。'), 'error', 6000);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// v0069：删除字幕任务（已完成 / 失败 / 已取消；视频旁字幕文件不会被删除）
+// ---------------------------------------------------------------------------
+var SUBTITLE_DELETABLE_STATUS = ['done', 'failed', 'cancelled'];
+
+function subtitleJobDeletable(job) {
+  if (!job) { return false; }
+  if (job.deletable === true) { return true; }
+  return SUBTITLE_DELETABLE_STATUS.indexOf(String(job.status || '')) !== -1;
+}
+
+function subtitleClearCounts() {
+  var cached = state.subtitleJobs.clearCounts;
+  if (cached && (cached.done || cached.failed)) { return cached; }
+  var counts = { done: 0, failed: 0 };
+  (state.subtitleJobs.list || []).forEach(function (job) {
+    if (!job) { return; }
+    if (job.status === 'done') { counts.done += 1; }
+    else if (job.status === 'failed' || job.status === 'cancelled') { counts.failed += 1; }
+  });
+  return counts;
+}
+
+function subtitleRememberClearCounts(snapshot) {
+  if (!snapshot) { return; }
+  var done = Number(snapshot.done_total);
+  var failed = Number(snapshot.failed_total);
+  if (!isFinite(done) || !isFinite(failed)) { return; }
+  state.subtitleJobs.clearCounts = { done: done, failed: failed };
+}
+
+function updateSubtitleClearButtons() {
+  var counts = subtitleClearCounts();
+  if (els.subtitleClearDoneBtn) {
+    els.subtitleClearDoneBtn.disabled = !(counts.done > 0);
+    els.subtitleClearDoneBtn.title = counts.done > 0
+      ? '删除 ' + fmtInt(counts.done) + ' 个已完成的字幕任务记录（不删除视频目录里的字幕文件）'
+      : '暂无已完成的字幕任务';
+  }
+  if (els.subtitleClearFailedBtn) {
+    els.subtitleClearFailedBtn.disabled = !(counts.failed > 0);
+    els.subtitleClearFailedBtn.title = counts.failed > 0
+      ? '删除 ' + fmtInt(counts.failed) + ' 个失败/已取消的字幕任务记录（清空后不能重试）'
+      : '暂无失败或已取消的字幕任务';
+  }
+}
+
+var SUBTITLE_CLEAR_KINDS = {
+  done: {
+    scope: 'done',
+    title: function (count) { return '清空 ' + fmtInt(count) + ' 个已完成的字幕任务？'; },
+    message: '只会删除任务记录和任务目录里的字幕副本；已写回视频目录的字幕文件不会被删除。'
+      + '删除后不能从任务详情重新下载。'
+  },
+  failed: {
+    scope: 'failed_cancelled',
+    title: function (count) { return '清空 ' + fmtInt(count) + ' 个失败/已取消的字幕任务？'; },
+    message: '只会删除任务记录和任务目录里的字幕副本；已写回视频目录的字幕文件不会被删除。'
+      + '清空后这些失败任务不能再重试。'
+  }
+};
+
+async function subtitleDeleteJobs(ids) {
+  var jobIds = (ids || []).filter(function (id) { return !!id; });
+  if (!jobIds.length) {
+    toast('请先勾选要删除的任务。', 'info', 3000);
+    return;
+  }
+  var ok = await confirmDialog({
+    title: '删除 ' + fmtInt(jobIds.length) + ' 个字幕任务？',
+    message: '只会删除任务记录和任务目录里的字幕副本；已写回视频目录的字幕文件不会被删除。'
+      + '删除后无法恢复，也不能再从任务详情下载这些字幕。',
+    confirmText: '删除任务', danger: true
+  });
+  if (!ok) { return; }
+  try {
+    var res = await api('/api/subtitles/batch-actions', {
+      method: 'POST', body: { job_ids: jobIds, action: 'delete' }, timeout: 120000
+    });
+    var failed = Number(res.failed || 0);
+    toast('已删除 ' + fmtInt(res.succeeded || 0) + ' 个字幕任务'
+      + (failed ? '，失败 ' + fmtInt(failed) + ' 个' : ''),
+      failed ? 'info' : 'success', 6000);
+    subtitleSelectedSet().clear();
+    await loadSubtitleJobs({ silent: true });
+    await loadSubtitleFailures();
+  } catch (err) {
+    toast(errorMessage(err, '删除字幕任务失败，请稍后重试。'), 'error', 6000);
+  }
+}
+
+async function subtitleClearFinished(kind) {
+  var conf = SUBTITLE_CLEAR_KINDS[kind];
+  if (!conf) { return; }
+  var counts = subtitleClearCounts();
+  var count = kind === 'done' ? counts.done : counts.failed;
+  if (!count) {
+    toast('没有可清空的字幕任务。', 'info', 3000);
+    return;
+  }
+  var ok = await confirmDialog({
+    title: conf.title(count),
+    message: conf.message,
+    confirmText: '清空', danger: true
+  });
+  if (!ok) { return; }
+  try {
+    var res = await api('/api/subtitles/clear-finished', {
+      method: 'POST', body: { scope: conf.scope }, timeout: 180000
+    });
+    toast('已清空 ' + fmtInt(res.affected || 0) + ' 个字幕任务', 'success', 6000);
+    subtitleSelectedSet().clear();
+    state.subtitleJobs.clearCounts = null;
+    await loadSubtitleJobs({ silent: true });
+    await loadSubtitleFailures();
+  } catch (err) {
+    toast(errorMessage(err, '清空字幕任务失败，请稍后重试。'), 'error', 6000);
   }
 }
 
@@ -440,6 +586,7 @@ export async function loadSubtitleJobs(options) {
     }
     if (snapshot && Array.isArray(snapshot.active)) {
       state.subtitleJobs.snapshot = snapshot;
+      subtitleRememberClearCounts(snapshot);
       state.subtitleJobs.list = [].concat(
         snapshot.active || [], snapshot.queued || [],
         snapshot.paused || [], snapshot.recent || []);
@@ -890,6 +1037,16 @@ function renderSubtitleJobItem(job) {
       subtitleRetryJob(job, !job.retryable || job.skipped);
     });
     actions.appendChild(retryBtn);
+  }
+  // v0069：终态任务（已完成/失败/已取消）可直接删除记录
+  if (subtitleJobDeletable(job)) {
+    var deleteJobBtn = el('button', {
+      className: 'btn btn-danger-ghost btn-sm', attrs: { type: 'button' }, text: '删除'
+    });
+    deleteJobBtn.addEventListener('click', function () {
+      subtitleDeleteJobs([job.job_id]);
+    });
+    actions.appendChild(deleteJobBtn);
   }
   item.appendChild(actions);
   return item;
@@ -1469,6 +1626,22 @@ export function initSubtitleJobs() {
   if (els.subtitleBulkPriorityBtn) {
     els.subtitleBulkPriorityBtn.addEventListener('click', function () {
       subtitleBulkAction('priority');
+    });
+  }
+  // v0069：删除所选 / 清空已完成 / 清空失败·取消
+  if (els.subtitleBulkDeleteBtn) {
+    els.subtitleBulkDeleteBtn.addEventListener('click', function () {
+      subtitleBulkAction('delete');
+    });
+  }
+  if (els.subtitleClearDoneBtn) {
+    els.subtitleClearDoneBtn.addEventListener('click', function () {
+      subtitleClearFinished('done');
+    });
+  }
+  if (els.subtitleClearFailedBtn) {
+    els.subtitleClearFailedBtn.addEventListener('click', function () {
+      subtitleClearFinished('failed');
     });
   }
   // v0048：失败任务面板 / 目录监控按钮

@@ -25,7 +25,7 @@ export var state = {
   similarity: { supported: true, extensions: DEFAULT_SIMILARITY_EXTENSIONS.slice(), defaultThreshold: 85, maxConcurrency: 4, binaryExtensions: [] },
   video: { supported: true, available: true, extensions: DEFAULT_VIDEO_EXTENSIONS.slice(), ffmpegPath: '', ffmpegVersion: '', hwaccels: [], gpuHint: '', cache: '' },
   subtitle: { supported: false, enabled: false, asrKeySet: false, llmKeySet: false, asrLanguage: 'auto', translateEnabled: false, targetLang: 'zh' },
-  subtitleJobs: { list: [], timer: null, loading: false, lastError: '', modal: null, snapshot: null },
+  subtitleJobs: { list: [], timer: null, loading: false, lastError: '', modal: null, snapshot: null, clearCounts: null },
   // v0051：下载中心（列表/队列快照/轮询）
   download: {
     jobs: [], snapshot: null, timer: null, loading: false, loaded: false,
@@ -171,7 +171,8 @@ export var IDS = ('loginView loginForm loginUsername loginPassword loginOtp logi
   'subtitleJobSuffix subtitleJobDir subtitleJobCategory ' +
   'subtitleJobFilterBtn subtitleJobFilterResetBtn subtitleSelectAll ' +
   'subtitleBulkCount subtitleBulkCancelBtn subtitleBulkRetryBtn ' +
-  'subtitleBulkPriorityBtn ' +
+  'subtitleBulkPriorityBtn subtitleBulkDeleteBtn subtitleClearDoneBtn ' +
+  'subtitleClearFailedBtn ' +
   'logSearchPanel logSearchHeading logSearchStatus logSearchQuery ' +
   'logSearchJobId logSearchBtn logSearchClearBtn logSearchExportBtn ' +
   'logSearchLoading logSearchEmpty logSearchResults ' +

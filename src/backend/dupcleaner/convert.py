@@ -42,7 +42,7 @@ from .fsutil import (check_path_safety, extension_of, has_symlink_component,
                      is_dir_nofollow, is_hidden_name, is_regular_file,
                      is_safe_dir_name, is_system_name, is_under, path_key,
                      writable_dir)
-from .timeutil import iso_local
+from .timeutil import display_time, iso_local
 from .video_similarity import (DURATION_RE, FFmpegTool, VideoSkip, VideoStopped,
                                VideoTimeout, parse_media_streams)
 
@@ -2142,6 +2142,7 @@ class ConvertService(object):
         return self.get(job_id).snapshot(include_detail=True)
 
     def export_rows(self, status=None):
+        """导出转换任务（CSV 用）；v0069：时间列改为 ``YYYY-MM-DD HH:mm:ss``。"""
         listing = self.list_page(status=status, offset=0, limit=500)
         rows = []
         for item in listing["jobs"]:
@@ -2154,8 +2155,8 @@ class ConvertService(object):
                 "output_path": item["output_path"],
                 "source_bytes": item["source_bytes"],
                 "output_size": item["output_size"],
-                "created_at": item["created_at"] or u"",
-                "finished_at": item["finished_at"] or u"",
+                "created_at": display_time(item["created_at"]),
+                "finished_at": display_time(item["finished_at"]),
                 "error": item["error_message"] or u"",
             })
         return rows

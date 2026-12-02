@@ -431,6 +431,40 @@ def check_backend():
           and "started_epoch" in subtitles_src
           and "finished_epoch" in subtitles_src,
           "subtitle timeline markers missing")
+    check("BE-SUBTITLE-DELETE",
+          "v0069：字幕任务可删除（仅终态；scope 范围；批次/组记录裁剪；不删视频旁字幕）",
+          ("def delete_jobs" in subtitles_src)
+          and ("def clear_finished" in subtitles_src)
+          and ("DELETE_SCOPES" in subtitles_src)
+          and ("def _remove_job_record_locked" in subtitles_src)
+          and ("def _prune_batch_after_delete_locked" in subtitles_src)
+          and ("subtitle_delete" in subtitles_src)
+          and ("subtitle_clear_finished" in subtitles_src)
+          and ('"deletable"' in subtitles_src)
+          and ('"done_total"' in subtitles_src)
+          and ('"failed_total"' in subtitles_src)
+          and ("/api/subtitles/clear-finished" in http_src)
+          and ("def _subtitle_clear_finished" in http_src)
+          and ("SUBTITLE_CLEAR_MAX" in conf_src),
+          "subtitle delete markers missing")
+    check("BE-TIME-DISPLAY",
+          "v0069：人读时间统一 YYYY-MM-DD HH:mm:ss（导出/日志用 display_time，API 仍 ISO8601）",
+          ("def display_time" in
+           read(os.path.join(backend, "dupcleaner", "timeutil.py")))
+          and ('_DISPLAY_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"' in
+               read(os.path.join(backend, "dupcleaner", "timeutil.py")))
+          and ("def iso_local" in
+               read(os.path.join(backend, "dupcleaner", "timeutil.py")))
+          and ("display_time(" in subtitles_src)
+          and ("display_time(" in scanner_src)
+          and ("display_time(" in deletion_src)
+          and ("display_time(" in
+               read(os.path.join(backend, "dupcleaner", "convert.py")))
+          and ("display_time(" in
+               read(os.path.join(backend, "dupcleaner", "avmerge.py")))
+          and ("display_time(" in
+               read(os.path.join(backend, "dupcleaner", "downloads.py"))),
+          "time display markers missing")
     check("BE-LOGS-DELETE",
           "操作日志可删除：按 id 删除 / 只保留最近 N 天 / 日志文件删除（v0038）",
           "def delete_audit_entries" in store_src
@@ -1848,6 +1882,39 @@ def check_frontend():
           and ("downloadClearFailedBtn" in
                read(os.path.join(js_dir, "state.js"))),
           "download clear UI markers missing")
+    subtitle_jobs_src = (read(os.path.join(js_dir, "subtitle-jobs.js"))
+                         if os.path.isfile(os.path.join(js_dir, "subtitle-jobs.js"))
+                         else "")
+    check("FE-SUBTITLE-DELETE-UI",
+          "v0069：字幕任务行内删除 + 删除所选 + 清空已完成/失败·取消 + 二次确认",
+          ('id="subtitleBulkDeleteBtn"' in html)
+          and ('id="subtitleClearDoneBtn"' in html)
+          and ('id="subtitleClearFailedBtn"' in html)
+          and (u"清空已完成" in html)
+          and (u"清空失败/取消" in html)
+          and ("subtitleDeleteJobs" in subtitle_jobs_src)
+          and ("subtitleClearFinished" in subtitle_jobs_src)
+          and ("/api/subtitles/clear-finished" in subtitle_jobs_src)
+          and ("failed_cancelled" in subtitle_jobs_src)
+          and ("subtitleJobDeletable" in subtitle_jobs_src)
+          and ("subtitleBulkDeleteBtn" in
+               read(os.path.join(js_dir, "state.js")))
+          and ("subtitleClearDoneBtn" in
+               read(os.path.join(js_dir, "state.js")))
+          and ("subtitleClearFailedBtn" in
+               read(os.path.join(js_dir, "state.js"))),
+          "subtitle delete UI markers missing")
+    check("FE-TIME-DISPLAY",
+          "v0069：时间一律经 fmtDateTime 渲染（禁止原样打印 *_at 的 ISO8601）",
+          ("fmtDateTime(job.finished_at)" in app)
+          and ("fmtDateTime(hit.modified_at)" in app)
+          and ("fmtDateTime(item.modified_at)" in app)
+          and ("fmtDateTime(watch.last_scan_at)" in app)
+          and not re.search(
+              r"text:\s*(?:job|hit|item|watch|entry|plan)\."
+              r"(?:created|updated|started|finished|modified|last_scan|expires)_at\b",
+              app),
+          "time display markers missing")
     check("BE-DOWNLOAD-OFFPEAK",
           "分时限速：HH:MM 窗口（支持跨零点）",
           ("def _in_offpeak" in downloads_src)

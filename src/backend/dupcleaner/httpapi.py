@@ -275,6 +275,9 @@ class Api(object):
              self._subtitle_failures_retry, False),
             ("POST", re.compile(r"^/api/subtitles/batch-actions$"),
              self._subtitle_batch_actions, False),
+            # v0069：一键清空已完成/失败/已取消（不删除视频旁字幕文件）
+            ("POST", re.compile(r"^/api/subtitles/clear-finished$"),
+             self._subtitle_clear_finished, False),
             ("POST", re.compile(r"^/api/subtitles/audio-tracks$"),
              self._subtitle_audio_tracks, False),
             ("GET", re.compile(r"^/api/subtitles/watch$"),
@@ -1488,6 +1491,18 @@ class Api(object):
         if not isinstance(action, str):
             raise invalid(u"action 不能为空")
         result = service.bulk_action(session.user, job_ids, action)
+        payload = {"ok": True}
+        payload.update(result)
+        return json_response(payload)
+
+    def _subtitle_clear_finished(self, request, session, params):
+        """v0069：按范围一键删除终态字幕任务（只删记录与任务目录）。"""
+        service = self._require_subtitle_admin(session)
+        body = _json_body(request, required=False)
+        scope = body.get("scope")
+        if scope is not None and not isinstance(scope, str):
+            raise invalid(u"scope 必须是字符串")
+        result = service.clear_finished(session.user, scope=scope or "all")
         payload = {"ok": True}
         payload.update(result)
         return json_response(payload)

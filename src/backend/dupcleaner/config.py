@@ -7,9 +7,9 @@ import os
 import re
 
 APP_NAME = "DuplicateCleaner"
-APP_VERSION = "1.1.0-0068"
+APP_VERSION = "1.1.0-0069"
 DISPLAY_NAME = "重复文件清理与字幕"
-SPK_VERSION = "1.1.0-0068"
+SPK_VERSION = "1.1.0-0069"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -381,6 +381,9 @@ SUBTITLE_JOB_LIMIT_DEFAULT = 200
 # v0066：字幕页「任务」标签可直接调整保留上限；范围与设置校验共用同一组常量。
 SUBTITLE_JOB_LIMIT_MIN = 20
 SUBTITLE_JOB_LIMIT_MAX = 1000
+# v0069：字幕任务「一键清空已完成/失败」单次上限（只删记录与任务目录，
+# 绝不删除写回视频旁的字幕文件）。
+SUBTITLE_CLEAR_MAX = 500
 # v0034/v0037：字幕任务并发上限/缺省值。默认 1 = 保持历史串行行为；设置
 # subtitle_concurrency 可在 1..4 调整，保存设置后立即生效（动态调整 worker，无需重启）。
 SUBTITLE_CONCURRENCY_MAX = 4

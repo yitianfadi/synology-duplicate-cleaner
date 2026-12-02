@@ -36,7 +36,7 @@ from .fsutil import (check_path_safety, extension_of, has_symlink_component,
                      is_dir_nofollow, is_hidden_name, is_regular_file,
                      is_safe_dir_name, is_system_name, is_under, path_key,
                      writable_dir)
-from .timeutil import iso_local
+from .timeutil import display_time, iso_local
 from .video_similarity import (FFmpegTool, VideoSkip, VideoStopped,
                                VideoTimeout)
 
@@ -1266,7 +1266,7 @@ class AVMergeService(object):
         rows = []
         for job in jobs:
             rows.append([
-                job.job_id, iso_local(job.created_epoch), job.status,
+                job.job_id, display_time(job.created_epoch), job.status,
                 job.strategy, len(job.video_paths), len(job.audio_paths),
                 u"%d" % int(job.duration or 0),
                 job.output_name, job.error_code, job.error_message,

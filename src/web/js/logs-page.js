@@ -339,7 +339,7 @@ function renderLogSearchResults(data) {
       el('div', { className: 'log-search-head' }, [
         el('span', { className: 'mono', text: hit.name || '' }),
         el('span', { className: 'muted',
-          text: fmtBytes(hit.size || 0) + ' · ' + (hit.modified_at || '') }),
+          text: fmtBytes(hit.size || 0) + ' · ' + fmtDateTime(hit.modified_at) }),
         el('span', { className: 'badge badge-blue',
           text: '匹配 ' + fmtInt(hit.match_count || 0) + ' 行' })
       ])

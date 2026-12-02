@@ -1058,6 +1058,8 @@ class SubtitleJob(object):
                 "finished_at": timeutil.iso_local(finished),
                 "duration_sec": (round(max(0.0, float(end) - float(started)), 3)
                                  if started is not None else None),
+                # v0069：终态任务可由用户删除（不删除视频旁字幕文件）
+                "deletable": self.status in FINISHED_STATUSES,
                 # v0041：预计剩余秒数（仅 running/translating，样本不足为 None）
                 "eta_seconds": self.eta_seconds(),
             }
@@ -1875,6 +1877,12 @@ class SubtitleService(object):
             "queued_total": len(queue_ids),
             "paused_total": len(paused),
             "recent_total": len(recent),
+            # v0069：清空按钮的计数（已完成 / 失败+已取消）
+            "done_total": sum(1 for item in recent
+                              if item.status == STATUS_DONE),
+            "failed_total": sum(1 for item in recent
+                                if item.status in (STATUS_FAILED,
+                                                   STATUS_CANCELLED)),
             # 单视频 / 非批次组任务（批次总览里的“单任务排队”入口）
             "single_active_count": sum(1 for item in active
                                        if not getattr(item, "group_id", None)),
@@ -2029,7 +2037,10 @@ class SubtitleService(object):
         }
 
     def failures_export_rows(self, limit=None):
-        """导出失败清单（CSV 用）：只含可安全展示的字段。"""
+        """导出失败清单（CSV 用）：只含可安全展示的字段。
+
+        v0069：创建/结束时间改为 ``YYYY-MM-DD HH:mm:ss``（本地时区）。
+        """
         data = self.failures(limit=limit or config.SUBTITLE_FAILURE_LIST_LIMIT,
                              include_skipped=True)
         rows = []
@@ -2045,8 +2056,8 @@ class SubtitleService(object):
                 "attempt": item.get("attempt") or 0,
                 "retryable": bool(item.get("retryable")),
                 "skipped": bool(item.get("skipped")),
-                "created_at": item.get("created_at") or "",
-                "finished_at": item.get("finished_at") or "",
+                "created_at": timeutil.display_time(item.get("created_at")),
+                "finished_at": timeutil.display_time(item.get("finished_at")),
                 "group_id": item.get("group_id") or "",
                 "batch_id": item.get("batch_id") or "",
             })
@@ -2143,8 +2154,11 @@ class SubtitleService(object):
         return job.snapshot()
 
     def bulk_action(self, user, job_ids, action):
-        """v0049：批量取消/暂停/继续/重试/置顶（单任务失败不影响其它）。"""
-        actions = ("cancel", "pause", "resume", "retry", "priority")
+        """v0049：批量取消/暂停/继续/重试/置顶（单任务失败不影响其它）。
+
+        v0069：新增 ``delete``（只删终态任务，转给 ``delete_jobs`` 一次处理）。
+        """
+        actions = ("cancel", "pause", "resume", "retry", "priority", "delete")
         if action not in actions:
             raise invalid(u"action 只能是 %s" % "/".join(actions))
         if not isinstance(job_ids, list) or not job_ids:
@@ -2160,6 +2174,13 @@ class SubtitleService(object):
                 continue
             seen.add(item)
             unique.append(item)
+        if action == "delete":
+            result = self.delete_jobs(user, unique)
+            return {"action": "delete",
+                    "requested": int(result.get("requested") or 0),
+                    "succeeded": int(result.get("succeeded") or 0),
+                    "failed": int(result.get("failed") or 0),
+                    "results": result.get("results") or []}
         results = []
         succeeded = 0
         failed = 0
@@ -2196,6 +2217,173 @@ class SubtitleService(object):
         return {"action": action, "requested": len(unique),
                 "succeeded": succeeded, "failed": failed,
                 "results": results}
+
+    # ------------------------------------------------------------------
+    # v0069：删除字幕任务（只删终态任务；视频旁字幕文件永不删除）
+    # ------------------------------------------------------------------
+    DELETE_SCOPES = ("all", "finished", "done", "failed", "cancelled",
+                     "failed_cancelled")
+
+    @classmethod
+    def _delete_scope_statuses(cls, scope):
+        """把删除范围规范成状态元组；未知范围 → 400。"""
+        if scope in (None, "", "all", "finished"):
+            return FINISHED_STATUSES
+        if scope == "done":
+            return (STATUS_DONE,)
+        if scope == "failed":
+            return (STATUS_FAILED,)
+        if scope == "cancelled":
+            return (STATUS_CANCELLED,)
+        if scope == "failed_cancelled":
+            return (STATUS_FAILED, STATUS_CANCELLED)
+        raise invalid(u"scope 只能是 %s" % "/".join(cls.DELETE_SCOPES))
+
+    def _remove_job_record_locked(self, job):
+        """删除单个终态任务（调用方持 self._lock）。
+
+        只删任务目录/元数据；写回视频旁的 srt 永不删除（与 LRU 淘汰一致）。
+        """
+        self._jobs.pop(job.job_id, None)
+        self._active_ids.discard(job.job_id)
+        self._remove_job_files(job.job_id)
+        try:
+            os.unlink(self._job_json(job.job_id))
+        except OSError:
+            pass
+        try:
+            self.store.delete_subtitle_job(job.job_id)
+        except Exception:
+            pass
+        self._prune_batch_after_delete_locked(job.batch_id, job.job_id)
+
+    def _prune_batch_after_delete_locked(self, batch_id, job_id):
+        """任务删除后同步裁剪批次记录，避免批次/组视图的 missing 计数虚增。"""
+        if not batch_id:
+            return
+        try:
+            record = self._load_batch_record(batch_id)
+        except (ApiError, SubtitleError):
+            return
+        original = record.get("job_ids") or []
+        remaining = [item for item in original if item != job_id]
+        if len(remaining) == len(original):
+            return
+        if remaining:
+            record["job_ids"] = remaining
+            self._save_batch_record(record)
+            return
+        # 批次已空：删批次记录，并从批次组里摘掉（组内无任务时连组一起删）
+        try:
+            os.unlink(self._batch_json(batch_id))
+        except OSError:
+            pass
+        try:
+            self.store.delete_subtitle_batch(batch_id)
+        except Exception:
+            pass
+        self._detach_batch_from_group_locked(record.get("group_id"), batch_id)
+
+    def _detach_batch_from_group_locked(self, group_id, batch_id):
+        if not group_id:
+            return
+        try:
+            record = self._load_group_record(group_id)
+        except (ApiError, SubtitleError):
+            return
+        batch_ids = [item for item in (record.get("batch_ids") or [])
+                     if item != batch_id]
+        if not batch_ids:
+            try:
+                os.unlink(self._group_json(group_id))
+            except OSError:
+                pass
+            try:
+                self.store.delete_subtitle_batch_group(group_id)
+            except Exception:
+                pass
+            return
+        record["batch_ids"] = batch_ids
+        original = record.get("job_ids")
+        if isinstance(original, list) and original:
+            record["job_ids"] = [item for item in original
+                                 if item in self._jobs]
+        self._save_group_record(record)
+
+    def delete_jobs(self, user, job_ids):
+        """v0069：删除指定字幕任务（仅终态；单批 ≤200，单条失败不影响其它）。"""
+        if not isinstance(job_ids, list) or not job_ids:
+            raise invalid(u"job_ids 必须是非空数组")
+        if len(job_ids) > 200:
+            raise ApiError("BATCH_TOO_LARGE", u"一次最多删除 200 个任务")
+        unique = []
+        seen = set()
+        for item in job_ids:
+            if not isinstance(item, str) or not item or item in seen:
+                continue
+            seen.add(item)
+            unique.append(item)
+        results = []
+        removed = 0
+        with self._lock:
+            for job_id in unique:
+                entry = {"job_id": job_id, "ok": False, "message": ""}
+                job = self._jobs.get(job_id)
+                if job is None:
+                    entry["message"] = u"任务不存在"
+                elif job.status not in FINISHED_STATUSES:
+                    entry["message"] = u"任务尚未结束，请先取消再删除"
+                else:
+                    try:
+                        self._remove_job_record_locked(job)
+                        entry["ok"] = True
+                        removed += 1
+                    except Exception as exc:  # pragma: no cover - 防御性兜底
+                        entry["message"] = str(exc)
+                results.append(entry)
+            if removed:
+                self._queue = deque(item for item in self._queue
+                                    if item in self._jobs)
+        self.store.audit("subtitle_delete", user or "", {
+            "requested": len(unique), "deleted": removed,
+            "job_ids": unique[:20]})
+        return {"action": "delete", "requested": len(unique),
+                "succeeded": removed, "failed": len(unique) - removed,
+                "results": results}
+
+    def clear_finished(self, user, scope="all"):
+        """v0069：按范围一键删除终态字幕任务（单次上限 SUBTITLE_CLEAR_MAX）。"""
+        statuses = self._delete_scope_statuses(scope)
+        cap = max(1, int(getattr(config, "SUBTITLE_CLEAR_MAX", 500) or 500))
+        with self._lock:
+            candidates = [job for job in self._jobs.values()
+                          if job.status in statuses]
+        candidates.sort(key=lambda item: item.created_epoch or 0)
+        matched = len(candidates)
+        removed = 0
+        with self._lock:
+            for job in candidates[:cap]:
+                if self._jobs.get(job.job_id) is not job:
+                    continue
+                try:
+                    self._remove_job_record_locked(job)
+                    removed += 1
+                except Exception:  # pragma: no cover - 防御性兜底
+                    continue
+            if removed:
+                self._queue = deque(item for item in self._queue
+                                    if item in self._jobs)
+        scope_name = scope or "all"
+        with self._lock:
+            counts = self._status_counts()
+            for job in self._jobs.values():
+                counts[job.status] = counts.get(job.status, 0) + 1
+        result = {"action": "clear_finished", "scope": scope_name,
+                  "matched": matched, "affected": removed,
+                  "counts": counts}
+        self.store.audit("subtitle_clear_finished", user or "", {
+            "scope": scope_name, "matched": matched, "deleted": removed})
+        return result
 
     def get_file(self, job_id, name):
         self._get_job(job_id)

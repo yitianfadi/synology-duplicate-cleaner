@@ -677,7 +677,7 @@ class ScanManager(object):
         lines = [
             u"重复文件清理与字幕 扫描日志",
             u"scan_id: %s" % state.scan_id,
-            u"started_at: %s" % timeutil.iso_local(state.created_epoch),
+            u"started_at: %s" % timeutil.display_time(state.created_epoch),
             u"user: %s" % state.user,
             u"roots: %s" % "; ".join(state.roots),
             u"excludes: %s" % ("; ".join(state.excludes) or "(none)"),
@@ -779,7 +779,7 @@ class ScanManager(object):
         try:
             self.store.write_log(
                 "scan-%s.log" % scan_id,
-                u"resumed_at: %s\n" % timeutil.iso_local(time.time()),
+                u"resumed_at: %s\n" % timeutil.display_time(time.time()),
                 append=True)
         except Exception:
             pass
@@ -870,7 +870,7 @@ class ScanManager(object):
         try:
             self.store.write_log("scan-%s.log" % scan_id,
                                  u"finished_at: %s\nstatus: stopped\n"
-                                 % timeutil.iso_local(now), append=True)
+                                 % timeutil.display_time(now), append=True)
         except Exception:
             pass
         return meta
@@ -1206,8 +1206,8 @@ class ScanManager(object):
                         file_info.get("path") or "",
                         file_info.get("size") or 0,
                         file_info.get("hash") or "",
-                        file_info.get("created_at") or "",
-                        file_info.get("modified_at") or "",
+                        timeutil.display_time(file_info.get("created_at")),
+                        timeutil.display_time(file_info.get("modified_at")),
                         u"是" if file_info.get("is_keep") else u"否",
                         u"是" if file_info.get("default_selected") else u"否",
                         file_info.get("created_source") or "unknown",
@@ -1254,8 +1254,8 @@ class ScanManager(object):
                         file_info.get("path") or "",
                         int(file_info.get("size") or 0),
                         file_info.get("hash") or "",
-                        file_info.get("created_at") or "",
-                        file_info.get("modified_at") or "",
+                        timeutil.display_time(file_info.get("created_at")),
+                        timeutil.display_time(file_info.get("modified_at")),
                         u"是" if file_info.get("is_keep") else u"否",
                         u"是" if file_info.get("default_selected") else u"否",
                         file_info.get("created_source") or "unknown",
@@ -1644,7 +1644,7 @@ class ScanManager(object):
         try:
             snapshot = state.snapshot()
             lines = [
-                u"finished_at: %s" % timeutil.iso_local(snapshot["finished_at"]),
+                u"finished_at: %s" % timeutil.display_time(snapshot["finished_at"]),
                 u"status: %s" % snapshot["status"],
                 u"elapsed_sec: %s" % snapshot["elapsed_sec"],
                 u"files_seen: %s" % snapshot["stats"]["files_seen"],

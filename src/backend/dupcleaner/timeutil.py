@@ -17,6 +17,7 @@ import ctypes
 import ctypes.util
 import os
 import platform
+import re
 import struct
 import sys
 import time
@@ -340,6 +341,42 @@ def iso_from_epoch(ts):
 
 def now_iso():
     return iso_local(time.time())
+
+
+# v0069：人读时间格式（CSV/XLSX 导出、运行日志文本）。
+# API JSON 仍用 iso_local —— 机器可读、带时区偏移、前端 new Date() 依赖它。
+_DISPLAY_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+_NUMBER_TEXT_RE = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def display_time(value):
+    """把 epoch 秒 / ISO8601 文本规范成 ``2026-12-02 21:19:52``（本地时区）。
+
+    空值返回空串；无法解析时原样返回（不吞掉调用方的数据）。
+    """
+    if value is None or value == "":
+        return ""
+    epoch = None
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        epoch = float(value)
+    else:
+        text = str(value).strip()
+        if not text:
+            return ""
+        if _NUMBER_TEXT_RE.match(text):
+            epoch = float(text)
+        else:
+            parsed = parse_iso(text)
+            if parsed is None:
+                return text
+            epoch = parsed
+    try:
+        dt = datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
+    except (OverflowError, OSError, ValueError):
+        return ""
+    return dt.strftime(_DISPLAY_TIME_FORMAT)
 
 
 def parse_iso(value):

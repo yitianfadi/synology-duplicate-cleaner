@@ -537,5 +537,46 @@ CREATE TABLE IF NOT EXISTS subtitle_batches (
 - **/api/meta**：`subtitle` 新增 `job_limit_min` / `job_limit_max`，与 `config.SUBTITLE_JOB_LIMIT_MIN/MAX`、设置校验共用同一组常量。
 - 版本 1.1.0-0066；SQLite schema 不变（仍 v11）；设置键/默认值/校验范围不变，无迁移。
 
+## 25. v0069 删除字幕任务（已完成 / 失败 / 已取消）
+
+**背景**：字幕任务此前只能等「已完成保留上限」（`subtitle_job_limit`，默认 200）的 LRU 自动淘汰，
+用户无法手动删掉已完成或失败的任务记录；批次组删除会连带整组任务，粒度太粗。
+
+**语义**
+
+| 项 | 规则 |
+|---|---|
+| 可删状态 | `done`（含 `skipped`）、`failed`、`cancelled` |
+| 不可删状态 | `queued` / `running` / `translating` / `paused` → 400，提示先取消 |
+| 删除内容 | 内存任务、队列/`_active_ids` 引用、`job.json`、SQLite `subtitle_jobs` 行、任务目录（含任务内的 srt/vtt 副本） |
+| 不删除 | **写回视频目录的 `.srt` 永不删除**（与 LRU 淘汰约定一致） |
+| 副作用 | 失败任务删除后不可再重试；任务目录副本删除后不能从详情下载 |
+
+**接口**
+
+- `POST /api/subtitles/batch-actions` 新增 `action: "delete"`（`job_ids` 非空、≤200；单条失败不影响其它）：
+  `{ok, action:"delete", requested, succeeded, failed, results:[{job_id, ok, message}]}`。
+- `POST /api/subtitles/clear-finished`（管理员 + CSRF；body 可省略）：
+  `{"scope": "all|finished|done|failed|cancelled|failed_cancelled"}`，默认 `all`；
+  单次上限 `config.SUBTITLE_CLEAR_MAX = 500`；返回
+  `{ok, action:"clear_finished", scope, matched, affected, counts:{status: n}}`；未知 scope → 400 `INVALID_ARGUMENT`。
+- `GET /api/subtitles/queue` 新增 `done_total` / `failed_total`（`failed_total` 含 cancelled），供「清空」按钮计数与置灰。
+- 任务快照（列表/详情）新增 `deletable: bool`。
+- 审计：`subtitle_delete`（requested/deleted/job_ids 前 20）、`subtitle_clear_finished`（scope/matched/deleted）。
+
+**批次 / 批次组联动**：删除任务会把该 `job_id` 从批次记录 `job_ids` 中裁掉；批次为空时删除批次记录，
+并从批次组 `batch_ids` 摘掉，组内无批次时删除组记录 → 组视图的 `missing` 计数不再因用户删除而虚增。
+
+**UI**（「字幕 → 任务」）：任务行终态显示「删除」；工具栏「删除所选」（仅统计终态选中项）、
+「清空已完成」、「清空失败/取消」（计数为 0 时置灰）。三者都有二次确认，文案明确
+「不删除视频旁字幕文件」「失败任务清空后不能再重试」。
+
+**时间格式（同版本）**：Web 界面、CSV/XLSX 导出与运行日志文本统一为 `YYYY-MM-DD HH:mm:ss`（本地时区，
+`timeutil.display_time`）；API JSON 仍返回 ISO8601，前端用 `fmtDateTime` 渲染。
+
+**测试**：`tests/test_v0069_subtitle_delete.py`（13 例）、e2e `SUB-DEL-01..04`、
+static `BE-SUBTITLE-DELETE` / `FE-SUBTITLE-DELETE-UI` / `BE-TIME-DISPLAY` / `FE-TIME-DISPLAY`。
+版本 1.1.0-0069；SQLite schema 不变（仍 v11），无迁移。
+
 
 

@@ -1,21 +1,21 @@
 {
-  "generated_at": "2026-11-27T22:31:17+0800",
+  "generated_at": "2026-12-02T22:09:23+0800",
   "python": "3.12.9 | packaged by Anaconda, Inc. | (main, Feb  6 2025, 18:49:16) [MSC v.1929 64 bit (AMD64)]",
   "repo": "D:\\code\\zhouyi\\qunhui\\synology-duplicate-cleaner",
   "summary": {
-    "PASS": 279,
+    "PASS": 271,
     "FAIL": 0,
-    "UNVERIFIED": 1
+    "UNVERIFIED": 8
   },
   "evidence": {
     "fixture_files": 46,
     "python": "3.12.9",
     "birthtime_supported": true,
-    "backend_port": 13064,
+    "backend_port": 5748,
     "csrf_token_len": 43,
     "meta": {
       "ok": true,
-      "app_version": "1.1.0-0068",
+      "app_version": "1.1.0-0069",
       "dsm_version": "dev",
       "python_version": "3.12.9",
       "creation_time_supported": true,
@@ -347,37 +347,17 @@
       },
       "video": {
         "enabled": false,
-        "ffmpeg_path": "C:\\Users\\zhouyi\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin\\ffmpeg.EXE",
-        "ffmpeg_version": "9.0.2-full_build-www.gyan.dev",
-        "hwaccels": [
-          "cuda",
-          "vaapi",
-          "dxva2",
-          "qsv",
-          "d3d11va",
-          "opencl",
-          "vulkan",
-          "d3d12va",
-          "amf"
-        ],
-        "gpu_hint": true,
+        "ffmpeg_path": "",
+        "ffmpeg_version": "unavailable",
+        "hwaccels": [],
+        "gpu_hint": false,
         "ffmpeg": {
-          "available": true,
-          "path": "C:\\Users\\zhouyi\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin\\ffmpeg.EXE",
-          "version": "9.0.2-full_build-www.gyan.dev",
-          "source": "which",
+          "available": false,
+          "path": "",
+          "version": "unavailable",
+          "source": "unavailable",
           "configured_path": "",
-          "hwaccels": [
-            "cuda",
-            "vaapi",
-            "dxva2",
-            "qsv",
-            "d3d11va",
-            "opencl",
-            "vulkan",
-            "d3d12va",
-            "amf"
-          ]
+          "hwaccels": []
         },
         "hwaccel_modes": [
           "auto",
@@ -388,13 +368,9 @@
           "videotoolbox"
         ],
         "hwaccel_mode": "auto",
-        "hwaccel_effective": "vaapi",
+        "hwaccel_effective": "none",
         "hwaccel_fallback": false,
-        "hwaccel_supported": [
-          "vaapi",
-          "qsv",
-          "nvdec"
-        ],
+        "hwaccel_supported": [],
         "asr": {
           "enabled": false,
           "configured": false,
@@ -651,7 +627,7 @@
       }
     },
     "subtitle_enumerate_count": 0,
-    "main_scan_id": "20261127-223012-a5844f",
+    "main_scan_id": "20261202-220908-8369b3",
     "main_scan_final": "completed",
     "main_stats": {
       "files_seen": 38,
@@ -665,7 +641,7 @@
       "selectable_duplicate_files": 15,
       "selectable_reclaimable_bytes": 4403200,
       "bytes_hashed": 8753152,
-      "bytes_per_sec": 416062788,
+      "bytes_per_sec": 375250472,
       "errors": 0,
       "skipped": {
         "symlink": 0,
@@ -741,13 +717,13 @@
     },
     "main_groups_total": 12,
     "recycle_plan": {
-      "plan_id": "plan-2ab6b6276da85791",
+      "plan_id": "plan-90a77e0036fe7664",
       "count": 2,
       "bytes": 40960,
       "groups_affected": 1
     },
     "recycle_job": {
-      "job_id": "del-20261127-223013-71b109",
+      "job_id": "del-20261202-220909-371e79",
       "status": "completed",
       "done": 2,
       "failed": 0,
@@ -938,6 +914,30 @@
     {
       "id": "SUB-19",
       "name": "非法 status 返回 400 INVALID_ARGUMENT",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "SUB-DEL-01",
+      "name": "删除不存在任务返回 200 且失败计数为 1",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "SUB-DEL-02",
+      "name": "清空已完成返回 matched/affected/counts 且已完成归零",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "SUB-DEL-03",
+      "name": "未知清空范围返回 400 INVALID_ARGUMENT",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "SUB-DEL-04",
+      "name": "删除任务 job_ids 为空返回 400 INVALID_ARGUMENT",
       "status": "PASS",
       "detail": ""
     },
@@ -1311,7 +1311,7 @@
       "id": "SKIP-04",
       "name": "符号链接跳过（当前环境无法创建 symlink）",
       "status": "UNVERIFIED",
-      "detail": "os.symlink failed: [WinError 1314] 客户端没有所需的特权。: 'C:\\\\Users\\\\zhouyi\\\\AppData\\\\Local\\\\Temp\\\\dupqa-qia61jli\\\\qa-share-a\\\\dup' -> 'C:\\\\Users\\\\zhouyi\\\\AppData\\\\Local\\\\Temp\\\\dupqa-qia61jli\\\\qa-share-a\\\\link_to_dup'"
+      "detail": "os.symlink failed: [WinError 1314] 客户端没有所需的特权。: 'C:\\\\Users\\\\zhouyi\\\\AppData\\\\Local\\\\Temp\\\\dupqa-4w9y3t09\\\\qa-share-a\\\\dup' -> 'C:\\\\Users\\\\zhouyi\\\\AppData\\\\Local\\\\Temp\\\\dupqa-4w9y3t09\\\\qa-share-a\\\\link_to_dup'"
     },
     {
       "id": "HARDLINK-01",
@@ -1795,27 +1795,21 @@
     },
     {
       "id": "THUMB-01",
-      "name": "v0044 缩略图接口返回 JPEG 且第二次命中缓存",
-      "status": "PASS",
-      "detail": ""
+      "name": "v0044 缩略图接口返回 JPEG",
+      "status": "UNVERIFIED",
+      "detail": "本机没有 ffmpeg"
     },
     {
       "id": "THUMB-02",
-      "name": "v0044 媒体信息接口返回时长/视频流",
-      "status": "PASS",
-      "detail": ""
+      "name": "v0044 媒体信息接口返回时长",
+      "status": "UNVERIFIED",
+      "detail": "本机没有 ffmpeg"
     },
     {
       "id": "THUMB-03",
-      "name": "v0044 缩略图时间点清单返回 3 个可点击时间点",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "THUMB-04",
-      "name": "v0044 缩略图接口拒绝非视频文件（415）",
-      "status": "PASS",
-      "detail": ""
+      "name": "v0044 缩略图时间点清单",
+      "status": "UNVERIFIED",
+      "detail": "本机没有 ffmpeg"
     },
     {
       "id": "MERGE-01",
@@ -1921,9 +1915,15 @@
     },
     {
       "id": "VIDEO-01",
-      "name": "v0047 视频组带置信度/匹配方法/音频字段，且不同压制版本可命中",
-      "status": "PASS",
-      "detail": ""
+      "name": "v0047 视频组置信度/裁剪/音频字段（真实 ffmpeg）",
+      "status": "UNVERIFIED",
+      "detail": "PATH 中没有 ffmpeg"
+    },
+    {
+      "id": "VIDEO-02",
+      "name": "v0047 音频签名权重校验",
+      "status": "UNVERIFIED",
+      "detail": "PATH 中没有 ffmpeg"
     },
     {
       "id": "VIDEO-02",
@@ -2336,14 +2336,8 @@
     {
       "id": "CV-14",
       "name": "v0056 真实仅换封装转换完成且产物可读",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "CV-19",
-      "name": "v0061 目标同名时覆盖旧产物并移入套件回收站",
-      "status": "PASS",
-      "detail": ""
+      "status": "UNVERIFIED",
+      "detail": "本机没有 ffmpeg"
     },
     {
       "id": "MG-00",
@@ -2365,33 +2359,9 @@
     },
     {
       "id": "MG-03",
-      "name": "v0059 真实合成完成（2 段视频 + 短音频补齐）",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "MG-04",
-      "name": "v0059 合成顺序与选择顺序一致",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "MG-05",
-      "name": "v0059 合成队列快照包含计数",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "MG-06",
-      "name": "v0059 合成任务可导出 CSV",
-      "status": "PASS",
-      "detail": ""
-    },
-    {
-      "id": "MG-07",
-      "name": "v0059 删除任务时同时删除产物",
-      "status": "PASS",
-      "detail": ""
+      "name": "v0059 真实合成",
+      "status": "UNVERIFIED",
+      "detail": "本机没有 ffmpeg"
     },
     {
       "id": "RESTART-01",

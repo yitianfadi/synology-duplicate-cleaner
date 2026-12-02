@@ -1041,6 +1041,38 @@ def run():
               resp.status == 400 and code == "INVALID_ARGUMENT",
               "status=%s code=%s" % (resp.status, code))
 
+        # ---------------- v0069：字幕任务删除 / 清空 ----------------
+        resp = client.post_json("/api/subtitles/batch-actions", {
+            "job_ids": ["sub-20260101-000000-abcdef"], "action": "delete"})
+        data = jd(resp)
+        check("SUB-DEL-01", "删除不存在任务返回 200 且失败计数为 1",
+              resp.status == 200 and data.get("action") == "delete"
+              and data.get("requested") == 1 and data.get("succeeded") == 0
+              and data.get("failed") == 1,
+              "status=%s data=%s" % (resp.status, data))
+
+        resp = client.post_json("/api/subtitles/clear-finished", {"scope": "done"})
+        data = jd(resp)
+        check("SUB-DEL-02", "清空已完成返回 matched/affected/counts 且已完成归零",
+              resp.status == 200 and data.get("action") == "clear_finished"
+              and data.get("scope") == "done"
+              and data.get("matched") == data.get("affected")
+              and (data.get("counts") or {}).get("done") == 0,
+              "status=%s data=%s" % (resp.status, data))
+
+        resp = client.post_json("/api/subtitles/clear-finished", {"scope": "bogus"})
+        code, _ = err_code(resp)
+        check("SUB-DEL-03", "未知清空范围返回 400 INVALID_ARGUMENT",
+              resp.status == 400 and code == "INVALID_ARGUMENT",
+              "status=%s code=%s" % (resp.status, code))
+
+        resp = client.post_json("/api/subtitles/batch-actions", {
+            "job_ids": [], "action": "delete"})
+        code, _ = err_code(resp)
+        check("SUB-DEL-04", "删除任务 job_ids 为空返回 400 INVALID_ARGUMENT",
+              resp.status == 400 and code == "INVALID_ARGUMENT",
+              "status=%s code=%s" % (resp.status, code))
+
         # ---------------- v0039：队列视图 / 批次组总览 ----------------
         resp = client.get(q("/api/subtitles/queue", active_limit=5,
                             queued_limit=5, paused_limit=5, recent_limit=5))

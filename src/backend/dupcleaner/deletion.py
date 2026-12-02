@@ -1180,8 +1180,8 @@ class DeletionManager(object):
                 u"plan_id: %s" % job.plan_id,
                 u"user: %s" % job.user,
                 u"recycle: %s" % job.recycle,
-                u"started_at: %s" % snapshot["started_at"],
-                u"finished_at: %s" % snapshot["finished_at"],
+                u"started_at: %s" % timeutil.display_time(snapshot["started_at"]),
+                u"finished_at: %s" % timeutil.display_time(snapshot["finished_at"]),
                 u"status: %s" % status,
                 u"total: %s done: %s failed: %s skipped: %s" % (
                     job.total, job.done, job.failed, job.skipped),

@@ -45,7 +45,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import config, dash, hls, pageparse
+from . import config, dash, hls, pageparse, timeutil
 from .errors import ApiError, invalid, not_found, path_not_allowed
 from .fsutil import (check_path_safety, is_safe_dir_name, writable_dir)
 from .video_similarity import (FFmpegTool, VideoSkip, VideoStopped,
@@ -3133,13 +3133,19 @@ class DownloadService(object):
     )
 
     def export_rows(self, status=None, group_id=None):
-        """v0053：导出下载任务（表头 + 行），供 CSV 下载。"""
+        """v0053：导出下载任务（表头 + 行），供 CSV 下载。
+
+        v0069：时间列统一为 ``YYYY-MM-DD HH:mm:ss``（本地时区）。
+        """
         data = self.list_page(status=status, group_id=group_id,
                               offset=0, limit=5000)
+        time_keys = ("created_at", "finished_at")
         rows = [[label for _key, label in self.EXPORT_HEADERS]]
         for job in data.get("jobs") or []:
-            rows.append([job.get(key, u"") for key, _label in
-                         self.EXPORT_HEADERS])
+            rows.append([
+                timeutil.display_time(job.get(key)) if key in time_keys
+                else job.get(key, u"")
+                for key, _label in self.EXPORT_HEADERS])
         return rows
 
     # -- 批量组 ---------------------------------------------------------
