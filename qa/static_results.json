@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-04T21:02:45+0800",
+  "generated_at": "2026-12-05T00:07:11+0800",
   "summary": {
-    "PASS": 267,
-    "FAIL": 1,
+    "PASS": 268,
+    "FAIL": 0,
     "UNVERIFIED": 0
   },
   "results": [
@@ -28,7 +28,7 @@
       "id": "BE-FILE-COUNT",
       "name": "后端 Python 文件数",
       "status": "INFO",
-      "detail": "97"
+      "detail": "98"
     },
     {
       "id": "BE-SRC-HYGIENE",
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 1017 tests in 235.979s"
+      "detail": "Ran 1026 tests in 238.778s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1508,7 +1508,7 @@
     },
     {
       "id": "SPK-DIST",
-      "name": "构建产物存在（DuplicateCleaner-1.1.0-0071.spk）",
+      "name": "构建产物存在（DuplicateCleaner-1.1.0-0072.spk）",
       "status": "PASS",
       "detail": ""
     },
@@ -1520,7 +1520,7 @@
     },
     {
       "id": "SPK-VERSION",
-      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0071）一致",
+      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0072）一致",
       "status": "PASS",
       "detail": ""
     },
@@ -1575,8 +1575,8 @@
     {
       "id": "SPK-VAAPI-BUNDLE",
       "name": "package.tgz 含 VAAPI 运行库与 iHD/i965 驱动（自包含）",
-      "status": "FAIL",
-      "detail": "missing=['lib/vaapi/dri/i965_drv_video.so', 'lib/vaapi/dri/iHD_drv_video.so', 'lib/vaapi/libigdgmm.so.12', 'lib/vaapi/libva-drm.so.2', 'lib/vaapi/libva.so.2']"
+      "status": "PASS",
+      "detail": ""
     },
     {
       "id": "SPK-PKG-UI-PLACEHOLDER",

@@ -34,7 +34,7 @@
 |---|---|
 | [README.md](../README.md) | 功能概览、安装、开发联调、测试、安全摘要、已知限制 |
 | [FEATURES.md](FEATURES.md) | **按功能/关键词检索的功能总览**：入口、接口、设置键、契约、源码位置 |
-| [CHANGELOG.md](CHANGELOG.md) | 全部版本历史（当前 1.1.0-0071） |
+| [CHANGELOG.md](CHANGELOG.md) | 全部版本历史（当前 1.1.0-0072） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 组件与目录、扫描/哈希/时间/删除设计、群晖 API 调用点、性能、按版本演进 |
 | [SPK_PACKAGING.md](SPK_PACKAGING.md) | 依赖、构建、安装、权限、TLS、日志、升级/卸载、排错 |
 
@@ -84,6 +84,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-04 | v0072：采集节流与重试搬进下载页（页间隔 / 逐条间隔 / 页面与播放页尝试次数，逐任务设，列表信封 `defaults` 供预填），并补齐 x86_64 的 VAAPI 运行库（含 libdrm 一族）。`DOWNLOAD_CONTRACT.md` 新增 §20.1.2（六个字段的夹取口径、`defaults` 信封与详情回显）、`FEATURES.md` §5.8 加节流条目 + §6 写清硬件两层回退、`SPK_PACKAGING.md` §6.1 重写补件配方与 glibc 门槛、`qa/TRACEABILITY.md` 新增 REQ-38/39；SQLite schema 仍 **v12**（本轮无迁移） |
 | 2026-12-04 | v0071：整站后台采集（交一个站点地址，后台走完「入口壳 → 全部分类 → 每类全部页 → 逐条取址」，采完按分类导入下载组）。`DOWNLOAD_CONTRACT.md` 新增 §20（含 §20.1.1 接口清单、§20.4 上限口径表）、`FEATURES.md` 新增 §5.8、`qa/TRACEABILITY.md` 新增 REQ-35/36/37；SQLite schema **v12**（`crawl_jobs` / `crawl_items`） |
 | 2026-11-26 | 文档重构：新增 [FEATURES.md](FEATURES.md)（按功能/关键词检索）与 [CHANGELOG.md](CHANGELOG.md)；删除 `UI_PROTOTYPE.md`、`TASK_CENTER_V2_CONTRACT.md`（v0057 已退役）、`REQUIREMENTS_V2_ASSESSMENT.md` 与 17 篇逐版本 `RELEASE_NOTES_*.md`（要点并入 CHANGELOG）；同步修正 README 的过期描述（FFmpeg 8.1 / schema v11 / 转换默认值 / 导航含「合成」） |
 | 2026-11-22 | v0067：下载指数退避重试；`DOWNLOAD_CONTRACT.md` §15.2、`ARCHITECTURE.md` §21.2 更新 |
