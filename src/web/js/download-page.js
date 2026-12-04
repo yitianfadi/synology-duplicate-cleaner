@@ -729,9 +729,9 @@ function clearCandidates() {
   parseError('');
 }
 
-/* v0069：从列表页导入——解析分类列表页里的条目，勾选后成组提交下载。 */
+/* v0070：从列表页导入——解析分类列表页里的条目，勾选后成组提交下载。
+   地址输入框不预填示例地址：这类站点的入口域名一直在变，写死一条反而会误导。 */
 var CATALOG_PAGE_SIZE = 20;
-var CATALOG_URL_PLACEHOLDER = 'https://cd6h1dpi.1pondo36.xyz/list/7.html';
 
 var catalog = {
   busy: false,
@@ -970,8 +970,7 @@ function openCatalogImportModal() {
   catalog.selected = {};
   catalog.page = 0;
   var urlInput = el('input', {
-    attrs: { type: 'text', placeholder: CATALOG_URL_PLACEHOLDER,
-             autocomplete: 'off', spellcheck: 'false' }
+    attrs: { type: 'text', autocomplete: 'off', spellcheck: 'false' }
   });
   var pagesInput = el('input', {
     attrs: { type: 'number', min: '1', max: '50', value: '1' }
