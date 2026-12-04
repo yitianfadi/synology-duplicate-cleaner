@@ -7,9 +7,9 @@ import os
 import re
 
 APP_NAME = "DuplicateCleaner"
-APP_VERSION = "1.1.0-0071"
+APP_VERSION = "1.1.0-0072"
 DISPLAY_NAME = "重复文件清理与字幕"
-SPK_VERSION = "1.1.0-0071"
+SPK_VERSION = "1.1.0-0072"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -707,6 +707,14 @@ CRAWL_MAX_URL_LEN = 2048
 CRAWL_URL_QUOTE_SAFE = "/-_~.@"
 CRAWL_GROUP_PREFIX_MAX = 60
 CRAWL_IMPORT_MAX_CATEGORIES = 200
+# v0072：节流与重试能在下载页上按任务填（create 载荷里的 page_delay_min/max、
+# item_delay_min/max、retry、play_retry）。本文件只定**硬边界**：界面上填超范围
+# 一律 clamp 到这里，非数字 / 负数当没填——参数填错绝不该让任务起不来。
+# 留空 / null 就沿用上面那套生效值（settings 的 crawl_* 键 → 本文件默认）。
+CRAWL_DELAY_MIN_SEC_FLOOR = 0.0           # 页间隔 / 逐条间隔可填的秒数下限
+CRAWL_DELAY_MAX_SEC_CEIL = 60.0           # 页间隔 / 逐条间隔可填的秒数上限
+CRAWL_ATTEMPTS_MIN = 1                    # 页面 / 播放页抓取尝试次数下限
+CRAWL_ATTEMPTS_MAX = 5                    # 同上，上限
 
 # 系统 / 隐藏目录名：任何一层路径出现都必须拒绝（回收站目标除外）。
 SYSTEM_DIR_NAMES = frozenset([

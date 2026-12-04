@@ -3,7 +3,7 @@
 """构建群晖 DSM 7 SPK 套件（跨平台，无需 DSM 工具链）。
 
 用法：
-    python build/build_spk.py                 # 默认 HTTP 后端，生成 dist/DuplicateCleaner-1.1.0-0071.spk
+    python build/build_spk.py                 # 默认 HTTP 后端，生成 dist/DuplicateCleaner-1.1.0-0072.spk
     python build/build_spk.py --scheme https  # 后端启用 TLS 时，让 DSM 入口跳转 https://nas:8787/
     python build/build_spk.py --no-icons      # 不重新生成图标（使用仓库内已生成 PNG）
 
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "1.1.0-0071"
+VERSION = "1.1.0-0072"
 PKG_NAME = "DuplicateCleaner"
 SPK_FILENAME = "%s-%s.spk" % (PKG_NAME, VERSION)
 
@@ -152,7 +152,12 @@ def stage_vaapi(target: Path) -> None:
     libdir = target / "lib" / "vaapi"
     dridir = libdir / "dri"
     dridir.mkdir(parents=True, exist_ok=True)
-    for name in ("libva.so.2", "libva-drm.so.2", "libigdgmm.so.12"):
+    # 可选件：i965 老驱动那条路的运行时（libigfxcmrt / libdrm_intel / libpciaccess），
+    # 以及 libva-drm 硬依赖的 libdrm——DSM 上不一定有，缺了 VAAPI 就起不来。
+    # 必备五件由 qa/static_checks.py 的 SPK-VAAPI-BUNDLE 把关，其余缺了只影响兜底。
+    for name in ("libva.so.2", "libva-drm.so.2", "libigdgmm.so.12",
+                 "libigfxcmrt.so.7", "libdrm.so.2", "libdrm_intel.so.1",
+                 "libpciaccess.so.0"):
         src = srcdir / name
         if src.is_file():
             shutil.copy2(str(src), str(libdir / name))
@@ -162,10 +167,16 @@ def stage_vaapi(target: Path) -> None:
             shutil.copy2(str(src), str(dridir / name))
     notices = [
         "DuplicateCleaner bundles VAAPI user-space libraries for x86_64:",
-        "  libva 2.22 + libva-drm (MIT, https://github.com/intel/libva)",
-        "  libigdgmm 22.3 (MIT, https://github.com/intel/gmmlib)",
-        "  iHD media driver (MIT, https://github.com/intel/media-driver)",
-        "  i965 media driver (MIT, https://github.com/intel/intel-vaapi-driver)",
+        "  libva 2.17.0 + libva-drm (MIT, https://github.com/intel/libva)",
+        "  libigdgmm 22.3.3 (MIT, https://github.com/intel/gmmlib)",
+        "  iHD media driver 23.1.1 (MIT, https://github.com/intel/media-driver)",
+        "  i965 media driver 2.4.1 + libigfxcmrt 23.1.1 (MIT, legacy fallback)",
+        "  libdrm 2.4.114 + libdrm_intel + libpciaccess 0.17 (MIT/SGI-B-2.0)",
+        "Sources: Debian bookworm amd64 official packages (pool/main/**).",
+        "Still expected from the host: libc/libm/libstdc++/libgcc_s (and libz for",
+        "libpciaccess). If any is missing, or host glibc < 2.34, the libraries fail",
+        "to load: the runtime probe then reports VAAPI unavailable and conversions",
+        "fall back to CPU encoding instead of failing.",
         "Used for hardware video decode/encode on Intel iGPUs (DSM packages:",
         "CodecPack / EmbyServer ship compatible builds; see docs/SPK_PACKAGING.md).",
     ]

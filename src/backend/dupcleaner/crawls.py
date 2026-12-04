@@ -261,11 +261,102 @@ def _new_progress(status=STATUS_QUEUED):
     }
 
 
+# 载荷里可按任务覆写的节流 / 重试字段（v0072：界面上能设，不用改 config）。
+PACING_FIELDS = (u"page_delay_min", u"page_delay_max",
+                 u"item_delay_min", u"item_delay_max",
+                 u"retry", u"play_retry")
+
+
+def _pacing_number(value, low, high):
+    """载荷里的间隔秒数：非数字 / 空 / 负数都当「没填」（返回 None）。
+
+    填了就越界夹到边界内：界面上填错（比如多打两个 0）应该夹住，不该让任务起不来。
+    """
+    if value in (None, u"") or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float(u"inf"), float(u"-inf")):
+        return None
+    if number < 0:
+        return None
+    return max(float(low), min(number, float(high)))
+
+
+def _pacing_count(value, low, high):
+    """载荷里的尝试次数：非数字 / 空 / 负数当「没填」；0 与越界夹到 1–5。"""
+    if value in (None, u"") or isinstance(value, bool):
+        return None
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number != number:
+        return None
+    return max(int(low), min(number, int(high)))
+
+
+def normalize_pacing(payload):
+    """把载荷（或落库记录）里的节流 / 重试字段整理成任务自带的那一份。
+
+    规则（v0072，界面填错不该让任务起不来）：缺省 / ``null`` / 空串 / 非数字 /
+    负数 → 该字段留 ``None``，意思是**沿用全局链路**（settings 的 ``crawl_*`` →
+    config 常量）；给了就夹到硬边界；同组 ``min > max`` 自动对调。老载荷不带这些
+    字段 → 全 ``None``，行为与从前一字不差。重复调用是幂等的。
+    """
+    if not isinstance(payload, dict):
+        payload = {}
+    pacing = {
+        u"page_delay_min": _pacing_number(
+            payload.get(u"page_delay_min"), config.CRAWL_DELAY_MIN_SEC_FLOOR,
+            config.CRAWL_DELAY_MAX_SEC_CEIL),
+        u"page_delay_max": _pacing_number(
+            payload.get(u"page_delay_max"), config.CRAWL_DELAY_MIN_SEC_FLOOR,
+            config.CRAWL_DELAY_MAX_SEC_CEIL),
+        u"item_delay_min": _pacing_number(
+            payload.get(u"item_delay_min"), config.CRAWL_DELAY_MIN_SEC_FLOOR,
+            config.CRAWL_DELAY_MAX_SEC_CEIL),
+        u"item_delay_max": _pacing_number(
+            payload.get(u"item_delay_max"), config.CRAWL_DELAY_MIN_SEC_FLOOR,
+            config.CRAWL_DELAY_MAX_SEC_CEIL),
+        u"retry": _pacing_count(
+            payload.get(u"retry"), config.CRAWL_ATTEMPTS_MIN,
+            config.CRAWL_ATTEMPTS_MAX),
+        u"play_retry": _pacing_count(
+            payload.get(u"play_retry"), config.CRAWL_ATTEMPTS_MIN,
+            config.CRAWL_ATTEMPTS_MAX),
+    }
+    for low_key, high_key in ((u"page_delay_min", u"page_delay_max"),
+                              (u"item_delay_min", u"item_delay_max")):
+        low = pacing[low_key]
+        high = pacing[high_key]
+        if low is not None and high is not None and low > high:
+            pacing[low_key], pacing[high_key] = high, low   # 填反了就对调
+    return pacing
+
+
+def _pacing_note(pacing):
+    """日志用的一句：任务自带的节流 / 重试（没填的字段不提）。"""
+    parts = []
+    for prefix, label in ((u"page_delay", u"页间隔"), (u"item_delay", u"条间隔")):
+        low = pacing.get(prefix + u"_min")
+        high = pacing.get(prefix + u"_max")
+        if low is not None or high is not None:
+            parts.append(u"%s %s~%ss" % (label, u"沿用" if low is None else low,
+                                         u"沿用" if high is None else high))
+    for key, label in ((u"retry", u"页重试"), (u"play_retry", u"播放页重试")):
+        if pacing.get(key) is not None:
+            parts.append(u"%s×%d" % (label, pacing[key]))
+    return (u"；" + u" ".join(parts)) if parts else u""
+
+
 class CrawlJob(object):
     """一个整站采集任务（内存态；落库见 ``to_record`` / ``from_record``）。"""
 
     def __init__(self, job_id, url, scope="site", categories=None, resolve=True,
-                 max_pages=None, max_items=None, user=""):
+                 max_pages=None, max_items=None, user="", pacing=None):
         self.job_id = job_id
         self.url = url
         self.scope = scope
@@ -273,6 +364,8 @@ class CrawlJob(object):
         self.resolve = bool(resolve)
         self.max_pages = max_pages                  # None = 不限（只用安全阈值）
         self.max_items = max_items
+        # v0072：任务自带的节流 / 重试；某项是 None 就沿用全局（settings → config）
+        self.pacing = normalize_pacing(pacing)
         self.user = user or u""
         self.status = STATUS_QUEUED
         self.message = u""
@@ -342,12 +435,18 @@ class CrawlJob(object):
             "finished_at": iso_local(self.finished_epoch),
             "progress": progress,
         }
+        # 载荷可见字段：回任务自己填的值（None = 这一项跟随全局）
+        data.update(self.pacing_view())
         if include_detail:
             data["steps"] = list(self.progress.get("steps") or [])
             data["plan"] = [dict(cat) for cat in
                             (self.progress.get("categories") or [])
                             if isinstance(cat, dict)]
         return data
+
+    def pacing_view(self):
+        """载荷那 6 个字段的当前值（``None`` = 这一项跟随全局）。"""
+        return dict((key, self.pacing.get(key)) for key in PACING_FIELDS)
 
     def to_record(self):
         return {
@@ -367,6 +466,7 @@ class CrawlJob(object):
             "started_epoch": self.started_epoch,
             "finished_epoch": self.finished_epoch,
             "updated_epoch": self.updated_epoch,
+            "pacing": dict(self.pacing),        # v0072：随任务走，重启续跑不退回全局
             "progress": dict(self.progress),
         }
 
@@ -381,7 +481,8 @@ class CrawlJob(object):
             resolve=bool(record.get("resolve", config.CRAWL_RESOLVE_DEFAULT)),
             max_pages=record.get("max_pages"),
             max_items=record.get("max_items"),
-            user=str(record.get("user") or u""))
+            user=str(record.get("user") or u""),
+            pacing=record.get("pacing"))
         job.status = str(record.get("status") or STATUS_QUEUED)
         job.message = str(record.get("message") or u"")
         job.error_code = str(record.get("error_code") or u"")
@@ -521,8 +622,12 @@ class CatalogCrawlService(object):
             return default
         return max(low, min(value, high))
 
-    def _pacing(self, settings):
-        """页间 / 条目间抖动秒数（测试可以把这些键设成 0，跑得快）。"""
+    def _pacing(self, settings, job=None):
+        """页间 / 条目间抖动秒数：**任务自带的值优先**，没填才走 ``crawl_*`` → config。
+
+        测试可以把这些键设成 0，跑得快。只填了一头时可能与全局的另一头凑出
+        ``min > max``（例如任务填 10 秒、全局上限 3 秒），一律对调而不是悄悄拉长。
+        """
         page_min = self._float_setting(
             settings, "crawl_page_delay_min", config.CRAWL_PAGE_DELAY_MIN_SEC,
             0.0, 60.0)
@@ -535,20 +640,70 @@ class CatalogCrawlService(object):
         item_max = self._float_setting(
             settings, "crawl_item_delay_max", config.CRAWL_ITEM_DELAY_MAX_SEC,
             0.0, 60.0)
-        return {"page": (page_min, max(page_min, page_max)),
-                "item": (item_min, max(item_min, item_max))}
+        pacing = getattr(job, "pacing", None) or {}
+        if pacing.get(u"page_delay_min") is not None:
+            page_min = float(pacing[u"page_delay_min"])
+        if pacing.get(u"page_delay_max") is not None:
+            page_max = float(pacing[u"page_delay_max"])
+        if pacing.get(u"item_delay_min") is not None:
+            item_min = float(pacing[u"item_delay_min"])
+        if pacing.get(u"item_delay_max") is not None:
+            item_max = float(pacing[u"item_delay_max"])
+        if page_min > page_max:
+            page_min, page_max = page_max, page_min
+        if item_min > item_max:
+            item_min, item_max = item_max, item_min
+        return {"page": (page_min, page_max), "item": (item_min, item_max)}
 
-    def _attempts(self, settings):
-        """页面 / 播放页的抓取尝试次数：优先 ``crawl_*`` 键，退回下载的 ``download_retry``。"""
+    def _attempts(self, settings, job=None):
+        """页面 / 播放页的抓取尝试次数：任务自带 > ``crawl_*`` 键 > 下载的 ``download_retry``。"""
         if settings.get("crawl_retry") in (None, u""):
             base = self._int_setting(settings, "download_retry",
                                      config.DOWNLOAD_DEFAULT_RETRY, 0,
                                      config.DOWNLOAD_RETRY_MAX)
-            return max(1, base + 1), max(1, min(2, base))
-        return (self._int_setting(settings, "crawl_retry",
-                                  config.CRAWL_PAGE_ATTEMPTS, 1, 6),
-                self._int_setting(settings, "crawl_play_retry",
-                                  config.CRAWL_PLAY_ATTEMPTS, 1, 4))
+            page_attempts, play_attempts = max(1, base + 1), max(1, min(2, base))
+        else:
+            page_attempts = self._int_setting(settings, "crawl_retry",
+                                              config.CRAWL_PAGE_ATTEMPTS, 1, 6)
+            play_attempts = self._int_setting(settings, "crawl_play_retry",
+                                              config.CRAWL_PLAY_ATTEMPTS, 1, 4)
+        pacing = getattr(job, "pacing", None) or {}
+        if pacing.get(u"retry") is not None:
+            page_attempts = _pacing_count(pacing[u"retry"],
+                                          config.CRAWL_ATTEMPTS_MIN,
+                                          config.CRAWL_ATTEMPTS_MAX) or 1
+        if pacing.get(u"play_retry") is not None:
+            play_attempts = _pacing_count(pacing[u"play_retry"],
+                                          config.CRAWL_ATTEMPTS_MIN,
+                                          config.CRAWL_ATTEMPTS_MAX) or 1
+        return page_attempts, play_attempts
+
+    def _job_pacing_view(self, job, settings=None):
+        """把「这个任务真正会用的」那组值摊平成与载荷同名的 6 个键（界面回显用）。"""
+        settings = self._settings_snapshot() if settings is None else settings
+        delays = self._pacing(settings, job)
+        page_attempts, play_attempts = self._attempts(settings, job)
+        return {
+            u"page_delay_min": delays["page"][0],
+            u"page_delay_max": delays["page"][1],
+            u"item_delay_min": delays["item"][0],
+            u"item_delay_max": delays["item"][1],
+            u"retry": int(page_attempts),
+            u"play_retry": int(play_attempts),
+        }
+
+    def defaults(self):
+        """界面预填用：当下生效的节流 / 重试值 + 可填的硬边界（不新开路由，搭在
+        ``list()`` 的信封里回）。取值链路跟采集一样：``crawl_*`` 键 → config 常量。
+        """
+        data = self._job_pacing_view(None)
+        data.update({
+            "delay_min_limit": int(config.CRAWL_DELAY_MIN_SEC_FLOOR),
+            "delay_max_limit": int(config.CRAWL_DELAY_MAX_SEC_CEIL),
+            "retry_min": int(config.CRAWL_ATTEMPTS_MIN),
+            "retry_max": int(config.CRAWL_ATTEMPTS_MAX),
+        })
+        return data
 
     def _page_limit(self, settings, job):
         """**单个分类**的页数闸门：用户给了就用用户的（``max_pages``），否则用安全阈值。
@@ -696,7 +851,7 @@ class CatalogCrawlService(object):
             progress["categories_total"] = len(existing)
             return existing
         self._step(job, "discover", "running", u"读取入口与分类导航")
-        page_attempts, _play = self._attempts(settings)
+        page_attempts, _play = self._attempts(settings, job)
         plan = self._discover(job, client, settings, page_attempts)
         wanted = [str(key).strip() for key in (job.categories or [])
                   if str(key).strip()]
@@ -741,7 +896,7 @@ class CatalogCrawlService(object):
         body = u""
         fetched = u""
         info = {}
-        page_delay = self._pacing(settings)["page"]
+        page_delay = self._pacing(settings, job)["page"]
         hops = 0
         while True:
             self._check_cancelled(job)
@@ -829,10 +984,10 @@ class CatalogCrawlService(object):
         progress["categories_done"] = index
         self._step(job, "crawl", "running",
                    u"共 %d 个分类，从第 %d 个开始" % (len(plan), index + 1))
-        page_attempts, play_attempts = self._attempts(settings)
+        page_attempts, play_attempts = self._attempts(settings, job)
         limits = {"page": self._page_limit(settings, job),
                   "item": self._item_limit(settings, job)}
-        delays = self._pacing(settings)
+        delays = self._pacing(settings, job)
         last_reason = u""
         stopped = u""
         page_capped = u""      # 有分类撞了「每个分类」的页数上限（不终止整站）
@@ -1228,8 +1383,14 @@ class CatalogCrawlService(object):
 
         payload：``{"url": 站点或分类页地址, "scope": "site"|"category"（默认 site）,
         "categories": ["page_key",...] 或 null, "resolve": true（默认）,
-        "max_pages": null|整数, "max_items": null|整数}``。两个 ``max_*`` 不填就是
-        **不限**，只受安全阈值约束（防死循环）。URL 复用下载中心的 SSRF 校验
+        "max_pages": null|整数, "max_items": null|整数,
+        "page_delay_min"/"page_delay_max": null|秒数（页与页之间，含分类之间那一跳）,
+        "item_delay_min"/"item_delay_max": null|秒数（逐条取址时每条之间，
+        ``resolve=false`` 时不生效）, "retry"/"play_retry": null|1–5}``。
+        两个 ``max_*`` 不填就是 **不限**，只受安全阈值约束（防死循环）。
+        节流与重试这 6 项（v0072）**夹到硬边界后随任务存下来**：填 999 页间隔就按
+        60 秒跑，非数字 / 负数当没填（沿用全局），min>max 自动对调——界面上填错
+        不该让任务起不来，所以这里一律不报 400。URL 复用下载中心的 SSRF 校验
         （``downloads.assert_url_allowed``，私网放行看 ``download_allow_private``）。
         """
         settings = self._settings_snapshot()
@@ -1259,6 +1420,7 @@ class CatalogCrawlService(object):
         max_items = self._optional_int(payload.get("max_items"), 1,
                                        config.CRAWL_SAFETY_MAX_ITEMS,
                                        u"max_items")
+        pacing = normalize_pacing(payload)            # v0072：夹边界 + 对调，不报 400
         resolve_flag = payload.get("resolve")
         resolve = (bool(config.CRAWL_RESOLVE_DEFAULT)
                    if resolve_flag is None else bool(resolve_flag))
@@ -1270,15 +1432,15 @@ class CatalogCrawlService(object):
 
         job = CrawlJob(make_job_id(), url, scope=scope, categories=wanted,
                        resolve=resolve, max_pages=max_pages,
-                       max_items=max_items, user=user or u"")
+                       max_items=max_items, user=user or u"", pacing=pacing)
         job.message = u"排队中"
         with self._lock:
             self._jobs[job.job_id] = job
             self._queue.append(job.job_id)
             self._persist(job, force=True)
             self._prune_locked()
-        logger.info(u"新建采集任务 %s: %s（scope=%s resolve=%s）", job.job_id,
-                    url, scope, resolve)
+        logger.info(u"新建采集任务 %s: %s（scope=%s resolve=%s%s）", job.job_id,
+                    url, scope, resolve, _pacing_note(pacing))
         return {"job": job.snapshot()}
 
     def _optional_int(self, value, low, high, label):
@@ -1294,16 +1456,29 @@ class CatalogCrawlService(object):
         return number
 
     def list(self, user):
-        """列任务（新的在前）。``user`` 与其它接口保持一致，不按用户过滤。"""
+        """列任务（新的在前）+ 界面预填用的 ``defaults``。
+
+        ``user`` 与其它接口保持一致，不按用户过滤。``defaults`` 是**新增键**，
+        老前端忽略即可；搭在这里是为了不新开路由（``/api/downloads/crawls/{job_id}``
+        是通配，加一条就得抢在它前面注册，容易踩顺序）。
+        """
         del user
         with self._lock:
             jobs = list(self._jobs.values())
         jobs.sort(key=lambda job: job.created_epoch or 0, reverse=True)
-        return {"jobs": [job.snapshot() for job in jobs]}
+        return {"jobs": [job.snapshot() for job in jobs],
+                "defaults": self.defaults()}
 
     def detail(self, user, job_id):
-        """单个任务的进度（带 steps 与分类计划，界面轮询就用它）。"""
-        return {"job": self._get(job_id).snapshot(include_detail=True)}
+        """单个任务的进度（带 steps 与分类计划，界面轮询就用它）。
+
+        载荷那 6 个字段在这里回的是**这个任务真正会用的值**（任务自带 > settings >
+        config）：界面要看得见「这一趟到底隔多久、重试几次」，而不是一串 null。
+        """
+        job = self._get(job_id)
+        data = job.snapshot(include_detail=True)
+        data.update(self._job_pacing_view(job))
+        return {"job": data}
 
     def items(self, user, job_id, page=1, page_size=50,
                 category_key=None):

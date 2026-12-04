@@ -1159,7 +1159,9 @@ var crawl = {
   lastError: '',
   submitting: false,
   serial: true,      // 「组内串行」的记忆值，提交与按分类导入共用
-  ui: null           // 批量采集弹窗的控件引用，关闭后清掉
+  ui: null,          // 批量采集弹窗的控件引用，关闭后清掉
+  defaults: null,    // 列表信封里的 defaults，后端说了算，前端不写死
+  tuned: {}          // 本次弹窗里用户手动改过的节流字段，这些不被 defaults 覆盖
 };
 
 var crawlItems = {
@@ -1332,6 +1334,9 @@ async function refreshCrawls() {
   try {
     var res = await api('/api/downloads/crawls', { timeout: 15000 });
     crawl.jobs = (res && Array.isArray(res.jobs)) ? res.jobs : [];
+    var defaults = crawlDefaultsOf(res);
+    if (defaults) { crawl.defaults = defaults; }
+    applyCrawlDefaults();   // 弹窗开着时把新拿到的 defaults 补进没改过的框
     crawlError('');
     renderCrawls();
   } catch (err) {
@@ -1411,9 +1416,242 @@ function parseCrawlLimit(raw) {
   return value;
 }
 
+/* ---------- v0072：节流与重试（默认值只认后端 defaults，前端不写死数值） ---------- */
+var CRAWL_TUNE_KEYS = ['page_delay_min', 'page_delay_max', 'item_delay_min',
+  'item_delay_max', 'retry', 'play_retry'];
+var CRAWL_TUNE_IDS = {
+  page_delay_min: 'crawlTunePageDelayMin', page_delay_max: 'crawlTunePageDelayMax',
+  item_delay_min: 'crawlTuneItemDelayMin', item_delay_max: 'crawlTuneItemDelayMax',
+  retry: 'crawlTuneRetry', play_retry: 'crawlTunePlayRetry'
+};
+// 后端没给上下限时才用的兜底范围（不是字段预填值）
+var CRAWL_LIMIT_FALLBACK = { delayMin: 0, delayMax: 60, retryMin: 1, retryMax: 5 };
+
+function crawlNumberOrNull(raw) {
+  var text = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!text) { return null; }
+  var value = Number(text);
+  if (!isFinite(value)) { return null; }   // 填了字母就当没填
+  return value;
+}
+
+function crawlNumberText(value) {
+  if (value === null || value === undefined) { return null; }
+  return String(Math.round(Number(value) * 100) / 100);
+}
+
+function crawlDefaultsOf(res) {
+  var raw = res && res.defaults ? res.defaults : null;
+  if (!raw || typeof raw !== 'object') { return null; }
+  var out = {};
+  CRAWL_TUNE_KEYS.concat(['delay_min_limit', 'delay_max_limit', 'retry_min', 'retry_max'])
+    .forEach(function (key) { out[key] = crawlNumberOrNull(raw[key]); });
+  return out;
+}
+
+function crawlTuneLimits() {
+  var d = crawl.defaults || {};
+  var limits = {
+    delayMin: crawlNumberOrNull(d.delay_min_limit),
+    delayMax: crawlNumberOrNull(d.delay_max_limit),
+    retryMin: crawlNumberOrNull(d.retry_min),
+    retryMax: crawlNumberOrNull(d.retry_max)
+  };
+  if (limits.delayMin === null) { limits.delayMin = CRAWL_LIMIT_FALLBACK.delayMin; }
+  if (limits.delayMax === null) { limits.delayMax = CRAWL_LIMIT_FALLBACK.delayMax; }
+  if (limits.retryMin === null) { limits.retryMin = CRAWL_LIMIT_FALLBACK.retryMin; }
+  if (limits.retryMax === null) { limits.retryMax = CRAWL_LIMIT_FALLBACK.retryMax; }
+  if (limits.delayMin > limits.delayMax) {
+    var td = limits.delayMin; limits.delayMin = limits.delayMax; limits.delayMax = td;
+  }
+  if (limits.retryMin > limits.retryMax) {
+    var tr = limits.retryMin; limits.retryMin = limits.retryMax; limits.retryMax = tr;
+  }
+  return limits;
+}
+
+function clampCrawlNumber(value, low, high) {
+  if (value === null || value === undefined) { return null; }
+  if (value < low) { return low; }
+  if (value > high) { return high; }
+  return value;
+}
+
+/* 收起折叠块时也要让人看见当前值：页 1.5–3 秒 · 条 0.4–1 秒 · 尝试 4/2 */
+function crawlDelayText(min, max) {
+  var a = crawlNumberText(min);
+  var b = crawlNumberText(max);
+  if (a === null && b === null) { return '默认'; }
+  if (a !== null && b !== null) { return a + '–' + b + ' 秒'; }
+  if (a !== null) { return '至少 ' + a + ' 秒'; }
+  return '最多 ' + b + ' 秒';
+}
+
+function crawlRetryText(retry, playRetry) {
+  var a = crawlNumberText(retry);
+  var b = crawlNumberText(playRetry);
+  if (a === null && b === null) { return '默认'; }
+  return (a === null ? '默认' : a) + '/' + (b === null ? '默认' : b);
+}
+
+function crawlTuneBrief() {
+  var v = crawlTuneValues();
+  if (!v) { return ''; }
+  return '页 ' + crawlDelayText(v.page_delay_min, v.page_delay_max) +
+    ' · 条 ' + crawlDelayText(v.item_delay_min, v.item_delay_max) +
+    ' · 尝试 ' + crawlRetryText(v.retry, v.play_retry);
+}
+
+function syncCrawlTuneBrief() {
+  var ui = crawl.ui;
+  if (!ui || !ui.tuneBrief) { return; }
+  setText(ui.tuneBrief, crawlTuneBrief());
+}
+
+/* 六个框的最终取值：空 → 不发；字母 → 当没填；尝试次数取整；先按 limits 夹，
+   再在 min>max 时静默对调（不报错，用户不必重填）。 */
+function crawlTuneValues() {
+  var ui = crawl.ui;
+  if (!ui || !ui.tune) { return null; }
+  var limits = crawlTuneLimits();
+  var out = {};
+  CRAWL_TUNE_KEYS.forEach(function (key) {
+    var input = ui.tune[key];
+    if (!input) { out[key] = null; return; }
+    var value = crawlNumberOrNull(input.value);
+    if (key === 'retry' || key === 'play_retry') {
+      value = clampCrawlNumber(value, limits.retryMin, limits.retryMax);
+      if (value !== null) { value = Math.floor(value); }
+    } else {
+      value = clampCrawlNumber(value, limits.delayMin, limits.delayMax);
+    }
+    out[key] = value;
+  });
+  var pairs = [['page_delay_min', 'page_delay_max'], ['item_delay_min', 'item_delay_max']];
+  pairs.forEach(function (pair) {
+    var low = out[pair[0]];
+    var high = out[pair[1]];
+    if (low !== null && high !== null && low > high) {
+      out[pair[0]] = high;
+      out[pair[1]] = low;
+    }
+  });
+  return out;
+}
+
+/* 边界来自后端 limits，缺了就用兜底；顺带把范围写进提示文案 */
+function syncCrawlTuneLimits() {
+  var ui = crawl.ui;
+  if (!ui || !ui.tune) { return; }
+  var limits = crawlTuneLimits();
+  CRAWL_TUNE_KEYS.forEach(function (key) {
+    var input = ui.tune[key];
+    if (!input) { return; }
+    var isRetry = (key === 'retry' || key === 'play_retry');
+    input.setAttribute('min', String(isRetry ? limits.retryMin : limits.delayMin));
+    input.setAttribute('max', String(isRetry ? limits.retryMax : limits.delayMax));
+    input.setAttribute('step', isRetry ? '1' : '0.1');
+  });
+  if (ui.tuneLimits) {
+    setText(ui.tuneLimits, '可填范围：延迟 ' + crawlNumberText(limits.delayMin) + '–' +
+      crawlNumberText(limits.delayMax) + ' 秒，尝试 ' + crawlNumberText(limits.retryMin) +
+      '–' + crawlNumberText(limits.retryMax) + ' 次。改动只影响之后新提交的采集，' +
+      '对已提交的任务不生效。');
+  }
+}
+
+/* 只覆盖用户没手动改过的框；没拿到 defaults 就一律留空（提交时也不发这些字段） */
+function applyCrawlDefaults() {
+  var ui = crawl.ui;
+  var defaults = crawl.defaults;
+  if (!ui || !ui.tune || !defaults) { return; }
+  CRAWL_TUNE_KEYS.forEach(function (key) {
+    if (crawl.tuned[key]) { return; }
+    var input = ui.tune[key];
+    if (!input) { return; }
+    var value = crawlNumberOrNull(defaults[key]);
+    input.value = value === null ? '' : String(value);
+  });
+  syncCrawlTuneBrief();
+}
+
+function crawlTuneField(labelText, key) {
+  var input = el('input', {
+    className: 'crawl-tune-input',
+    attrs: {
+      type: 'number', autocomplete: 'off', placeholder: '用后端默认',
+      'aria-label': labelText, id: CRAWL_TUNE_IDS[key]
+    }
+  });
+  input.addEventListener('input', function () {
+    crawl.tuned[key] = true;
+    syncCrawlTuneBrief();
+  });
+  input.addEventListener('change', function () {
+    crawl.tuned[key] = true;
+    var limits = crawlTuneLimits();
+    var isRetry = (key === 'retry' || key === 'play_retry');
+    var value = crawlNumberOrNull(input.value);
+    value = clampCrawlNumber(value, isRetry ? limits.retryMin : limits.delayMin,
+      isRetry ? limits.retryMax : limits.delayMax);
+    if (value !== null) {
+      input.value = String(isRetry ? Math.floor(value) : value);
+    }
+    syncCrawlTuneBrief();
+  });
+  return input;
+}
+
+function buildCrawlTune() {
+  var inputs = {};
+  var brief = el('span', { className: 'crawl-tune-brief', text: '' });
+  var limitsLine = el('p', { className: 'hint crawl-tune-limits', text: '' });
+  function field(labelText, key) {
+    inputs[key] = crawlTuneField(labelText, key);
+    return inputs[key];
+  }
+  var delayRows = [
+    ['页与页之间（秒）', 'page_delay_min', 'page_delay_max', '页与页之间最少秒数', '页与页之间最多秒数'],
+    ['逐条取址间隔（秒）', 'item_delay_min', 'item_delay_max', '逐条取址最少秒数', '逐条取址最多秒数']
+  ];
+  var rows = delayRows.map(function (row) {
+    return el('div', { className: 'crawl-tune-row' }, [
+      el('span', { className: 'crawl-tune-label', text: row[0] }),
+      el('span', { className: 'crawl-tune-pair' }, [
+        field(row[3], row[1]),
+        el('span', { className: 'crawl-tune-sep', attrs: { 'aria-hidden': 'true' }, text: '~' }),
+        field(row[4], row[2])
+      ])
+    ]);
+  });
+  var retryRow = el('div', { className: 'crawl-tune-row crawl-tune-pairrow' }, [
+    el('label', { className: 'crawl-tune-field' }, [
+      el('span', { className: 'crawl-tune-label', text: '页面尝试次数' }),
+      field('页面尝试次数', 'retry')
+    ]),
+    el('label', { className: 'crawl-tune-field' }, [
+      el('span', { className: 'crawl-tune-label', text: '播放页尝试次数' }),
+      field('播放页尝试次数', 'play_retry')
+    ])
+  ]);
+  var node = el('details', {
+    className: 'advanced crawl-tune', attrs: { id: 'crawlTuneDetails' }
+  }, [
+    el('summary', { className: 'crawl-tune-summary' }, [
+      el('span', { className: 'crawl-tune-title', text: '节流与重试' }),
+      brief
+    ]),
+    el('div', { className: 'crawl-tune-body' }, rows.concat([retryRow,
+      el('p', { className: 'hint', text: '数值越大越不容易被站点限流；关掉「逐条获取真实播放地址」时，逐条取址间隔不生效；尝试次数指单个页面最多试抓几次（含第一次），填 1 就是失败即止。' }),
+      limitsLine]))
+  ]);
+  return { node: node, inputs: inputs, brief: brief, limits: limitsLine };
+}
+
 /* 「批量采集」弹窗：地址不预填示例，范围默认整站全部分类。
    quickBtn 保留旧的单页即时解析入口（/api/downloads/catalog）。 */
 function openCrawlModal() {
+  crawl.tuned = {};   // 每次开弹窗重算「用户改过哪些框」
   var urlInput = el('input', {
     attrs: {
       type: 'text', autocomplete: 'off', spellcheck: 'false',
@@ -1475,12 +1713,14 @@ function openCrawlModal() {
     el('label', { className: 'check' }, [serialInput,
       el('span', { text: '组内串行下载（一次只下一个）' })])
   ]);
+  var tune = buildCrawlTune();   // v0072：折叠的「节流与重试」区块
   var body = el('div', {}, [
     el('div', { className: 'field' }, [el('label', { text: '站点地址' }), urlInput]),
     scopeField,
     el('div', { className: 'form-grid' }, [limitsField, itemsField]),
     capsHint,
     flagsField,
+    tune.node,
     status, error,
     el('p', { className: 'hint', text: '先取站点的所有分类，再逐个分类翻页取全部条目，每条再取一次真实播放地址。' +
       '任务在后台进行，这个窗口和浏览器页面都能关掉；采集不会自动开始下载，' +
@@ -1506,8 +1746,13 @@ function openCrawlModal() {
     urlInput: urlInput, siteRadio: siteRadio, categoryRadio: categoryRadio,
     resolveInput: resolveInput, serialInput: serialInput,
     pagesInput: pagesInput, itemsInput: itemsInput,
-    startBtn: startBtn, status: status, error: error, modal: modal
+    startBtn: startBtn, status: status, error: error, modal: modal,
+    tune: tune.inputs, tuneBrief: tune.brief, tuneLimits: tune.limits,
+    tuneDetails: tune.node
   };
+  syncCrawlTuneLimits();
+  applyCrawlDefaults();
+  syncCrawlTuneBrief();   // 后端没给 defaults 时，标题摘要也要写「默认」
 }
 
 async function startCrawl() {
@@ -1530,6 +1775,12 @@ async function startCrawl() {
   if (pages !== null) { body.max_pages = pages; }
   var maxItems = parseCrawlLimit(ui.itemsInput.value);
   if (maxItems !== null) { body.max_items = maxItems; }
+  var tune = crawlTuneValues();   // 空的框不进 body，让后端用默认值
+  if (tune) {
+    CRAWL_TUNE_KEYS.forEach(function (key) {
+      if (tune[key] !== null && tune[key] !== undefined) { body[key] = tune[key]; }
+    });
+  }
   crawl.serial = !!ui.serialInput.checked;
   crawl.submitting = true;
   setBusy(ui.startBtn, true, '提交中…');

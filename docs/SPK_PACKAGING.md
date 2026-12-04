@@ -1,7 +1,7 @@
 # 打包、部署与运维（DSM 7 SPK）
 
-> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0071` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
-> 产物：`dist/DuplicateCleaner-1.1.0-0071.spk` + SHA256 校验文件
+> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0072` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
+> 产物：`dist/DuplicateCleaner-1.1.0-0072.spk` + SHA256 校验文件
 
 ## 1. 运行依赖与前置条件
 
@@ -40,6 +40,18 @@ DSM 会把它链接到 `/usr/syno/synoman/webman/3rdparty/DuplicateCleaner/`，�
 
 ## 3. 构建
 
+### 3.0 发版前先对齐版本号（五处，漏一处体检就红）
+
+版本号在仓库里不止出现在构建脚本里，**漏改任何一处都会被静态体检当场拦下**（`SPK-BUILD-VERSION` 比 config ↔ build_spk.py，`SPK-VERSION` 与 `SPK-INFO-VALUES` 比产物 INFO ↔ config.APP_VERSION）：
+
+1. `src/backend/dupcleaner/config.py`：`APP_VERSION` 与 `SPK_VERSION`（界面「关于」与 `/api/status` 显示的就是它）。
+2. `build/build_spk.py`：`VERSION`（决定产物文件名与包内 `VERSION` 文件）。
+3. `spk/INFO`：`version="…"`——**DSM 套件中心显示的版本来自这里**。这文件没有扩展名，按扩展名批量替换（`--include="*.py"` 之类）很容易漏掉它，漏了就是「包名 0072、DSM 里却写着 0071」。
+4. `src/web/index.html`：三处 `?v=…`（favicon / styles / app.js 的缓存串）。不改浏览器会继续用旧 JS，界面改动看着像没生效。
+5. 文档：`CONTRACT.md` / `ARCHITECTURE.md` / `FEATURES.md` / `SPK_PACKAGING.md` 的版本头，`CHANGELOG.md`（当前版本行、版本一览新行、新章节并把「（当前最新）」挪过来），`README.md` §5 文档历史新行，`qa/TRACEABILITY.md` 的新 REQ 行。
+
+顺序也不能反：先改完所有源码与 `spk/INFO` → `python3 build/build_spk.py` → 再 `python3 qa/static_checks.py`（`SPK-SYNC` 要求「构建之后打包内容没再改」）。
+
 ### 3.1 本机（Windows / Linux / macOS）
 
 ```bash
@@ -51,8 +63,8 @@ python build/build_spk.py
 产物：
 
 ```
-dist/DuplicateCleaner-1.1.0-0071.spk
-dist/DuplicateCleaner-1.1.0-0071.spk.sha256
+dist/DuplicateCleaner-1.1.0-0072.spk
+dist/DuplicateCleaner-1.1.0-0072.spk.sha256
 ```
 
 构建脚本做了：
@@ -80,7 +92,7 @@ rm -rf build/stage/package/app/tests build/stage/package/app/**/__pycache__
 cp -a src/web/. build/stage/package/web/
 cp -a spk/ui/. build/stage/package/ui/
 cp -a spk/port_conf/. build/stage/package/port_conf/
-echo "1.1.0-0071" > build/stage/package/VERSION
+echo "1.1.0-0072" > build/stage/package/VERSION
 # 2) package.tgz
 tar -czf build/stage/package.tgz -C build/stage/package .
 # 3) 外层
@@ -92,7 +104,7 @@ sed -i '/^checksum=/d' build/stage/spk/INFO
 echo "checksum=\"$MD5\"" >> build/stage/spk/INFO
 chmod 755 build/stage/spk/scripts/*
 # 4) 未压缩外层 tar
-tar -cf dist/DuplicateCleaner-1.1.0-0071.spk -C build/stage/spk .
+tar -cf dist/DuplicateCleaner-1.1.0-0072.spk -C build/stage/spk .
 ```
 
 > 注意：手工构建时 `ui/index.html` 里的 `__DUP_BACKEND_SCHEME__` 需要替换为 `http` 或 `https`；`ui` 必须在 package.tgz 里。
@@ -100,9 +112,9 @@ tar -cf dist/DuplicateCleaner-1.1.0-0071.spk -C build/stage/spk .
 ### 3.3 构建后自检
 
 ```bash
-tar -tf dist/DuplicateCleaner-1.1.0-0071.spk
+tar -tf dist/DuplicateCleaner-1.1.0-0072.spk
 # 应包含 INFO、package.tgz、PACKAGE_ICON.PNG、conf/*、scripts/*
-mkdir -p /tmp/dupcheck && tar -xf dist/DuplicateCleaner-1.1.0-0071.spk -C /tmp/dupcheck
+mkdir -p /tmp/dupcheck && tar -xf dist/DuplicateCleaner-1.1.0-0072.spk -C /tmp/dupcheck
 tar -tzf /tmp/dupcheck/package.tgz | head -50
 grep -E '^(package|version|os_min_ver|dsmuidir|dsmappname|adminport)=' /tmp/dupcheck/INFO
 python -m json.tool /tmp/dupcheck/conf/privilege
@@ -116,7 +128,7 @@ Windows 自带 `tar.exe`（bsdtar）也可执行 `tar -tf`、`tar -xf`。
 ### 4.1 上传安装
 
 1. DSM → **套件中心** → **手动安装**（右上角“手动安装”按钮）。
-2. 选择 `DuplicateCleaner-1.1.0-0071.spk`。
+2. 选择 `DuplicateCleaner-1.1.0-0072.spk`。
 3. 阅读风险提示/许可证；如 DSM 提示“未知发布者”，确认信任来源后继续。
    - DSM 7.2+ 若禁止未签名第三方套件，需在 **套件中心 → 设置 → 常规 → 信任层级** 调整为允许（或对套件签名，见 §9）。
 4. 安装前确认已安装 **Python3**；未安装会被 `preinst` 拒绝并提示。
@@ -221,11 +233,15 @@ sudo synopkg stop DuplicateCleaner
 `package.tgz` 里额外有：
 
 ```
-lib/vaapi/libva.so.2             # libva 2.22（MIT）
+lib/vaapi/libva.so.2             # libva 2.17.0（MIT）
 lib/vaapi/libva-drm.so.2
-lib/vaapi/libigdgmm.so.12        # iHD 依赖的 GMM（MIT）
-lib/vaapi/dri/iHD_drv_video.so   # HEVC/VP9 硬解 + H.264/HEVC 硬编
-lib/vaapi/dri/i965_drv_video.so  # 老驱动兜底
+lib/vaapi/libigdgmm.so.12        # iHD 依赖的 GMM 22.3.3（MIT）
+lib/vaapi/libdrm.so.2            # 2.4.114：libva-drm 硬依赖，DSM 上不一定有
+lib/vaapi/libdrm_intel.so.1      # 147 KB：i965 兜底要用
+lib/vaapi/libpciaccess.so.0      # 0.17：libdrm_intel 要用
+lib/vaapi/libigfxcmrt.so.7       # i965 老驱动的运行时依赖（MIT）
+lib/vaapi/dri/iHD_drv_video.so   # 23.1.1：HEVC/VP9 硬解 + H.264/HEVC 硬编
+lib/vaapi/dri/i965_drv_video.so  # 2.4.1：老驱动兜底
 lib/vaapi/README-VAAPI.txt
 ```
 
@@ -235,11 +251,39 @@ lib/vaapi/README-VAAPI.txt
   整个塞进 `LD_LIBRARY_PATH` 会让 FFmpeg 报 `GLIBC_2.28 not found`。
 - 运行时由 `dupcleaner/hwaccel.py` 自动拼 `LIBVA_DRIVER_NAME` /
   `LIBVA_DRIVERS_PATH` / `LD_LIBRARY_PATH`，套件用户已在 `videodriver` 组里。
-- 源码不提交二进制（`vendor/vaapi/` 在 `.gitignore`）：构建机从任意已装
-  Emby/CodecPack 的机器复制 `libva*.so.2` / `libigdgmm.so.12` / `iHD_drv_video.so` /
-  `i965_drv_video.so` 到 `vendor/vaapi/`（`dri/` 子目录），或从 intel/libva、
-  intel/gmmlib、intel/media-driver、intel/intel-vaapi-driver 的发布物获取；
-  `build/build_spk.py` 会写 `lib/vaapi/README-VAAPI.txt` 记录来源。
+- 源码不提交二进制（`vendor/vaapi/` 在 `.gitignore`）。**补件口径（2026-12-04 实测可用）**：
+  取 Debian **bookworm amd64 正式包**（都在 main，无需 contrib/non-free）解出 so 放进
+  `vendor/vaapi/`（驱动放 `vendor/vaapi/dri/`），文件名照上面的清单改：
+
+  ```bash
+  cd /tmp && for f in \
+    main/libv/libva/libva2_2.17.0-1_amd64.deb \
+    main/libv/libva/libva-drm2_2.17.0-1_amd64.deb \
+    main/i/intel-gmmlib/libigdgmm12_22.3.3+ds1-1_amd64.deb \
+    main/i/intel-media-driver/intel-media-va-driver_23.1.1+dfsg1-1_amd64.deb \
+    main/i/intel-media-driver/libigfxcmrt7_23.1.1+dfsg1-1_amd64.deb \
+    main/i/intel-vaapi-driver/i965-va-driver_2.4.1+dfsg1-1_amd64.deb ; do
+      curl -fsS -O "http://deb.debian.org/debian/pool/$f"
+      n=$(basename "$f" .deb); mkdir -p "x-$n"
+      (cd "x-$n" && ar x "../$n.deb" && tar -xf data.tar.xz)
+    done
+  # libva.so.2 / libva-drm.so.2 / libigdgmm.so.12 / libigfxcmrt.so.7 → vendor/vaapi/
+  # dri/iHD_drv_video.so（来自 intel-media-va-driver）/ dri/i965_drv_video.so → vendor/vaapi/dri/
+  ```
+
+  bookworm 起 iHD 已不再分 `-non-free`（`intel-media-va-driver` 就是完整驱动），也**没有**
+  `i965-va-driver-shaders` 变体，所以 i965 只作老驱动兜底。也可以从任意已装
+  Emby/CodecPack 的机器复制同名文件。`build/build_spk.py` 会写
+  `lib/vaapi/README-VAAPI.txt` 记录来源与版本。
+- **glibc 门槛**：上面这套 bookworm 库要求宿主 **glibc ≥ 2.34**（`objdump -T` 实测；i965
+  只需 2.29）。宿主 glibc 更旧时这些库加载失败，但**不会让转换失败**：`hwaccel.detect()`
+  会实跑一次最小 VAAPI 初始化，失败就报 `available=false`，硬件预设自动回退同容器 CPU
+  预设（`hw_fallback=true`）。要兼容更老的 glibc，就把上面的包换成 Debian bullseye
+  （libva 2.10 / gmmlib 21.1 / iHD 21.3）或 buster（libva 2.4 / iHD 2.4）的同名文件。
+- **缺件时构建不会失败，但体检会 FAIL**：`qa/static_checks.py` 的 `SPK-VAAPI-BUNDLE`
+  检查 `package.tgz` 里五个必备文件（缺 `libigfxcmrt.so.7` 只影响 i965 兜底，不在必备之列）。
+  忘了补 `vendor/vaapi/` 打出来的包只有 ~83 MB（补上约 94 MB），x86_64 上启用硬件加速会
+  失败回退 CPU——看到「包变小了」就是忘补运行库。
 - x86_64 的 FFmpeg 8.1 归档（约 146 MB）从
   `https://github.com/BtbN/FFmpeg-Builds/releases`（`ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz`）
   解出 `bin/ffmpeg`，放到 `vendor/ffmpeg/ffmpeg-x86_64`；国内可用 npmmirror/gh-proxy 镜像。
@@ -321,8 +365,8 @@ python build/build_spk.py --scheme https
 - 无论是否签名，安装前都应校验 `dist/*.spk.sha256`：
 
 ```powershell
-Get-FileHash dist\DuplicateCleaner-1.1.0-0071.spk -Algorithm SHA256
-Get-Content dist\DuplicateCleaner-1.1.0-0071.spk.sha256
+Get-FileHash dist\DuplicateCleaner-1.1.0-0072.spk -Algorithm SHA256
+Get-Content dist\DuplicateCleaner-1.1.0-0072.spk.sha256
 ```
 
 ## 10. 升级与卸载

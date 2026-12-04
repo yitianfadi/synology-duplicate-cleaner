@@ -2736,8 +2736,15 @@ def check_dist():
                         whitelist_bad.append(name)
                 elif name.startswith("lib/vaapi/"):
                     # v0065：VAAPI 运行库 + Intel 驱动（二进制，仅 x86_64 使用）
-                    if not name.endswith((".so", ".so.2", ".so.12",
-                                          "README-VAAPI.txt")):
+                    # v0072：还补了 libdrm / libdrm_intel / libpciaccess / libigfxcmrt，
+                    # 后缀各不相同（.so / .so.1 / .so.2 / .so.7 / .so.12），按形态放行
+                    base = name.rsplit("/", 1)[-1]
+                    parts = base.split(".")
+                    ok_so = (len(parts) >= 3 and parts[-2] == "so"
+                             and parts[-1].isdigit())
+                    ok_plain = base.endswith(".so") and len(parts) >= 2
+                    if not (ok_so or ok_plain
+                            or name.endswith("README-VAAPI.txt")):
                         whitelist_bad.append(name)
                 elif name == "THIRD_PARTY_NOTICES.txt":
                     continue

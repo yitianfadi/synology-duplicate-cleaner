@@ -522,10 +522,24 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 | `resolve` | `true` | 逐条打开播放页取真实媒体地址（慢，全站约两万次请求）；`false` 只到条目层 |
 | `max_pages` | `null` | `null` = **不限**。口径是**每个分类**（界面文案「页数上限（每个分类）」与此一致）：撞上限只收住当前这一类，整站继续跑剩下的分类；只受 §20.4 的每分类安全阈值约束 |
 | `max_items` | `null` | `null` = **不限**。口径是**整个任务的总条数**（不是每分类）：撞上限就结束整个任务 |
+| `page_delay_min` / `page_delay_max` | `null` | 页与页（含分类之间那一跳、入口壳跳转）之间的随机等待秒数，见 §20.1.2 |
+| `item_delay_min` / `item_delay_max` | `null` | 逐条取址的随机间隔秒数，**只在 `resolve=true` 时生效**，见 §20.1.2 |
+| `retry` / `play_retry` | `null` | 单个页面 / 单个播放页**最多尝试抓取的次数（含第一次，填 1 就是失败即止）**，见 §20.1.2 |
 
-抓取参数取**设置快照**里的 `download_user_agent / referer / cookie / proxy / timeout_sec`；页与页之间随机等 1.5 – 3 秒（`CRAWL_PAGE_DELAY_MIN_SEC` / `CRAWL_PAGE_DELAY_MAX_SEC`），失败按指数退避重试。
+抓取参数取**设置快照**里的 `download_user_agent / referer / cookie / proxy / timeout_sec`；页与页之间默认随机等 1.5 – 3 秒（`CRAWL_PAGE_DELAY_MIN_SEC` / `CRAWL_PAGE_DELAY_MAX_SEC`），失败按指数退避重试（第 n 次失败后睡 `CRAWL_RETRY_BASE_SEC × n` 秒）。上面六项都能被载荷逐任务改写，见 §20.1.2。
 
 **逐条 0.4 – 1 秒的节流只在 `resolve=true` 时生效**——那是「每条都要发请求取地址」才需要的礼貌间距；`resolve=false` 一页只发一个请求，逐条空等纯属浪费（真站实测：整站 42 类 840 条列表模式，改前 12.4 分钟、其中约 9 分钟在没发任何请求的情况下空等，改后约 3.5 分钟）。
+
+### 20.1.2 节流与重试（v0072：下载页上逐任务设，不进全局设置）
+
+- **六个字段都可省**。省了、空串、非数字、负数（延迟档）一律当**没填**，该任务沿用全局取值链路：`crawl_*` 设置键 → `config.CRAWL_*` 常量；`crawl_retry` / `crawl_play_retry` 没设时再从下载的 `download_retry` 推（页 = `download_retry + 1`、播放页 = `min(2, download_retry)`，出厂回 **4 / 2**）。想改全局就写这几个设置键，**没有新增设置页字段**（下载页这六个框是本版本唯一的入口）。
+- **越界只夹不报 400**：延迟夹 `CRAWL_DELAY_MIN_SEC_FLOOR`(0) – `CRAWL_DELAY_MAX_SEC_CEIL`(60) 秒；次数夹 `CRAWL_ATTEMPTS_MIN`(1) – `CRAWL_ATTEMPTS_MAX`(5)。上限填 999 → 60.0；`retry=0` → 1、`99` → 5。界面填错不该让任务起不来——这跟 `max_pages` / `max_items` 的老口径（越界报 `INVALID_ARGUMENT`）**不同**，别照着抄。
+- **min > max 自动对调**：规范化在 `create()` 里做完，存进 payload 的就是对调后的值（界面提交时也先对调一次，两处口径一致）。
+- **`retry` / `play_retry` 是「含第一次的总尝试次数」**，不是「失败后额外重试的次数」——填 1 就是第一次失败即止。界面文案一律写「尝试次数」，别写「重试次数」。
+- **随任务走**：整理后的六个值进 payload 的 `pacing` 字典，靠 `to_record()` / `from_record()` 往返落库，**重启续跑仍用任务自己那组**；提交后再改全局设置或再改界面上的框都不影响已提交任务（界面提示里也这么写）。老记录没有这个键 → 六个值全 `None` → 行为与 v0071 一字不差。
+- 生效的四类睡眠点：入口壳跳转候选之间、**分类之间那一跳**、翻页、逐条取址（`resolve=false` 时逐条这档不参与，值照存）。失败退避睡（`CRAWL_RETRY_BASE_SEC × n`）不吃这套参数。
+- 界面入口：下载页「批量采集」弹窗里的折叠块「节流与重试」。预填数字**只认后端 `defaults`**（§20.1.1），前端不写死 1.5/3/0.4/1/4/2；可填范围也由后端那四个 `*_limit` 决定，框的 `min`/`max` 与提示文案同源。
+- 真站验收（同一站点、`scope=site, max_pages=1, resolve=false`）：默认 1.5 – 3 秒页间隔跑完 42 类 / 42 页 / 840 条要 **171.6 秒**；把页间隔压到 0.2 – 0.3 秒实测 **100.0 秒**，平均每类 4.09 → 2.38 秒（`detail` 回显 `page_delay_min=0.2 / page_delay_max=0.3`，没填的四项回的是当下生效全局值 0.4 / 1.0 / 4 / 2）。想快点就压，站点开始回错误页或限流就调回去。
 
 ### 20.1.1 接口清单（前端照此接，字段名不得漂）
 
@@ -533,12 +547,25 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| `POST` | `/api/downloads/crawls` | §20.1 的 payload；**留空的上限不进 body**（`max_pages` / `max_items` 缺省即不限） | `{"job": 任务快照}`（界面读 `res.job` 直接把新任务插进列表） |
-| `GET` | `/api/downloads/crawls` | `?status=active\|all`（可选） | `{"jobs": [任务快照]}`，按创建时间倒序 |
-| `GET` | `/api/downloads/crawls/{job_id}` | — | `{"job": {"job_id","status","payload","progress","created_epoch","updated_epoch"}}`（界面只用列表端点，这条留着排障） |
+| `POST` | `/api/downloads/crawls` | §20.1 的 payload；**留空的上限与节流字段不进 body**（缺省即不限 / 即跟随全局） | `{"job": 任务快照}`（界面读 `res.job` 直接把新任务插进列表；快照里那六个节流键回的是**用户填的原样**，`null` = 跟随全局） |
+| `GET` | `/api/downloads/crawls` | `?status=active\|all`（可选） | `{"jobs": [任务快照], "defaults": {…}}`，`jobs` 按创建时间倒序；`defaults` 见下面一段（**界面预填就靠它，别在前端写死数字**） |
+| `GET` | `/api/downloads/crawls/{job_id}` | — | `{"job": {"job_id","status","payload","progress","created_epoch","updated_epoch"}}`（界面只用列表端点，这条留着排障）。同一个 `job` 里还摊平了与载荷同名的六个节流键，回的是**这个任务真正会用的值**（覆盖优先，永远是数字、不会是 `null`）——列表端点看「用户填了什么」，详情端点看「实际会怎么跑」 |
 | `GET` | `/api/downloads/crawls/{job_id}/items` | `?page=1&page_size=20`（`page_size` 上限 100）、可选 `&category_key=` | `{"items": [条目], "total": N, "page": N, "page_size": N}`——**界面靠 `total` 翻页并从已加载条目聚合分类** |
 | `POST` | `/api/downloads/crawls/{job_id}/cancel` | — | `{"job": 任务快照}`（`status` 转 `cancelling` / `cancelled`），已采条目保留 |
 | `POST` | `/api/downloads/crawls/{job_id}/import` | `{"category_keys": ["…"] \| null, "group_prefix": "", "serial": true}` | `{"groups": [{"group_id","group_title","url_count"}], "skipped": [{"category_name","reason"}]}`（界面按这两键统计「导入 N 组 / 共 X 条 / 跳过 M 类」） |
+
+`defaults` 的确切形状（v0072 起；**搭在 `jobs` 同一个信封里回，没新开路由**——`/api/downloads/crawls/{job_id}` 是通配路由，加端点会被它吃掉）：
+
+```jsonc
+{"jobs": [ … ],
+ "defaults": {"page_delay_min": 1.5, "page_delay_max": 3.0,     // 秒，float
+              "item_delay_min": 0.4, "item_delay_max": 1.0,     // 秒，float
+              "retry": 4, "play_retry": 2,                      // 次，int（含第一次）
+              "delay_min_limit": 0, "delay_max_limit": 60,      // 可填范围，int
+              "retry_min": 1, "retry_max": 5}}                  // 同上，int
+```
+
+前六个是**当下生效值**（链路同上：`crawl_*` 键 → config 常量，改了设置它就跟着变），后四个是硬边界。老前端只看 `jobs`，多这个键不受影响；前端拿不到 `defaults` 时把六个框留空（placeholder「用后端默认」）而不是自己编数字。
 
 条目行字段：`{"seq","category_key","category_name","page_no","item_id","title","detail_url","play_url","media_url","media_kind","error","discovered_epoch"}`。界面按 `media_url` 是否有值决定该行能不能导入下载，`error` 只做 `title` 提示。任务快照里的 `progress` 键见 §20.6，**缺字段前端按 null 兜底**，所以后端新增原因码时不会把界面打挂（未识别的 `stopped_by` 显示成「已停止采集」）。
 
