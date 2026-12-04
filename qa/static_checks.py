@@ -1494,6 +1494,9 @@ def check_frontend():
         ("/api/downloads/groups", "下载批量组"),
         # v0052 播放网页解析
         ("/api/downloads/parse", "播放网页解析"),
+        # v0070 列表页批量导入（组级串行开关 /api/downloads/groups/{id}/serial
+        # 目前只有接口、界面未接，故不进这张「前端已覆盖」清单）
+        ("/api/downloads/catalog", "列表页导入"),
         # v0053 下载增强
         ("/api/downloads/bulk", "下载批量操作"),
         ("/api/downloads/export", "下载任务导出"),

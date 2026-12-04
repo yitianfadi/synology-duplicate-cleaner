@@ -39,6 +39,8 @@
 | REQ-30 | 卸载保留 var 日志；升级保留数据 | postinst/preuninst/postuninst/postupgrade 不删 var | spk/scripts | 静态审查 |  |
 | REQ-31 | 回收站不可用时默认不降级为永久删除 | RECYCLE_UNAVAILABLE / recycle_unavailable 字段 | deletion | e2e: 无 #recycle 时 plan 标记不可用 |  |
 | REQ-32 | 扫描完成只展示、不触发删除 | scanner 无删除调用 | scanner.py | 静态 grep + e2e 快照 |  |
+| REQ-33 | 列表页地址能一键导入并成组下载 | `POST /api/downloads/catalog` 解析条目并逐条取媒体地址；翻页停止条件只认「0 条目 / 全是重复条目」；未取到地址的条目不致命 | `dupcleaner/catalog.py`、`downloads.parse_catalog` | 单测：`test_v0070_catalog_import`（离线假站点 3 页、6 种停止条件）；真站：`…/<分类目录>/<编号>.html` 解析 20 条、取到 2 条 m3u8 |  |
+| REQ-34 | 一组任务可以一次只下载一个（组级串行） | `serial=true` 的组同时运行峰值=1；全局并发数与其它组不受影响；队列任务行 `group.serial` 与组详情 `serial` 可见可改 | `downloads._next_queue_index_locked`、`set_group_serial` | 单测：串行峰值=1 / 非串行峰值=2 / 开关往返 / 重启后冷缓存；真站：全局并发 2 下串行跑完 2 条（10956.5s、7199.8s，时长校验偏差 0.0s） |  |
 
 ## 环境限制与降级
 - Windows 主机无 bash：SPK shell 脚本做静态审查（人工 + 可选 Git Bash/WSL），无法真机安装 DSM。

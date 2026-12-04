@@ -38,6 +38,7 @@
 |---|---|---|
 | POST | `/api/downloads` | 创建任务（202）。body：`{urls: [], group_title?, options?, titles?}` |
 | POST | `/api/downloads/parse` | 解析播放网页（v0052）。body：`{url}` / `{html}` / `{curl}`，返回候选列表（不建任务） |
+| POST | `/api/downloads/catalog` | 列表页批量导入（v0070）。body：`{url, max_pages?, max_items?, resolve?}`，返回条目 + 播放地址（不建任务，见 §19） |
 | GET | `/api/downloads` | 列表：`?status=queued,running&group_id=&offset=&limit=&q=` |
 | GET | `/api/downloads/queue` | 队列快照：`active/queued/paused/recent` + `counts` + `concurrency` |
 | GET | `/api/downloads/{job_id}` | 任务详情（含 `timeline.steps` 与 `options`，Cookie 只给 `cookie_set`） |
@@ -45,7 +46,8 @@
 | DELETE | `/api/downloads/{job_id}?delete_files=true` | 删除终态任务（可选删除产物） |
 | GET | `/api/downloads/{job_id}/file` | 下载产物（`Content-Disposition: attachment`） |
 | GET | `/api/downloads/groups` | 批量组列表 |
-| GET | `/api/downloads/groups/{group_id}` | 组详情（含 `counts/progress/is_done`） |
+| GET | `/api/downloads/groups/{group_id}` | 组详情（含 `counts/progress/is_done`，v0070 起含 `serial`） |
+| POST | `/api/downloads/groups/{group_id}/serial` | 组级串行开关（v0070）。body：`{"enabled": true\|false}`，见 §19.6 |
 | POST | `/api/downloads/groups/{group_id}/{pause\|resume\|cancel\|retry}` | 组级控制（跳过不可执行项） |
 
 ### 3.1 创建请求
@@ -54,6 +56,7 @@
 {
   "urls": ["https://example.com/v/index.m3u8", "https://example.com/a.mp4"],
   "group_title": "可选组名",
+  "serial": false,
   "titles": {
     "https://example.com/v/index.m3u8": "解析得到的页面标题"
   },
@@ -71,6 +74,7 @@
 
 - `urls` 去重、上限 `DOWNLOAD_BATCH_MAX_ITEMS=200`；
 - `titles`（v0064，可选）：`{地址: 页面标题}`，只认本次 `urls` 里的地址；标题先走 `pageparse.clean_title` 清洗（去「正在播放」前缀与站名后缀）、再过文件名非法字符过滤，写入任务 `title`，供 `{title}` 模板与文件名使用。缺失/对不上/清洗后为空都回退原行为（URL 名）；
+- `serial`（v0070，可选）：**组级串行**开关，写进下载组记录。`true` = 这一组同一时刻只跑一个任务（见 §19.6）；默认 `false` = 老行为。`options.group_serial` 是同义写法，两处都给时以顶层 `serial` 为准，都不给就是 `false`（老客户端行为不变）；
 - 未提供的字段取**提交时**的设置快照（之后改设置不影响已排队任务）；
 - `output_dir` 必须是共享文件夹内的目录；留空用 `download_output_dir`，两者都空 → `OUTPUT_DIR_INVALID`。
 
@@ -395,3 +399,107 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 - 响应：`{"ok": true, "action": "clear_finished", "scope": "...", "matched": n, "affected": n, "counts": {...}}`；未知 scope → 400 `INVALID_ARGUMENT`。
 - 前端：成功后刷新队列；对应状态为 0 时按钮禁用并提示。失败/已取消任务在被清空前仍可用「重试失败」或逐条「删除」处理。
 - 测试：`src/backend/tests/test_v0068_download_clear.py`（8 例）；e2e `DL-CLEAR-01..04`。
+
+## 19. 列表页批量导入与组级串行（v0070）
+
+给一个**列表页**地址（分类页 / 搜索结果页 / 订阅列表页），一次把整页条目捞成可勾选的候选，并顺手把每条的播放地址解析出来；导入后可要求**这一组串行下载**（同一时刻只跑一条，不打爆小站与家庭带宽）。
+
+解析逻辑全在 `src/backend/dupcleaner/catalog.py`：纯函数、只用标准库、**任何输入都不抛异常**（坏 HTML、缺字段、编码怪都只回空结果），抓取与节流在 `downloads.DownloadService.parse_catalog` 里。
+
+### 19.1 输入
+
+`POST /api/downloads/catalog`（仅管理员，写操作要 `X-CSRF-Token`，**只解析不建任务**）：
+
+| 字段 | 默认 | 约束 |
+|---|---|---|
+| `url` | — | 必填，列表页地址（`http(s)`，遵守 SSRF 规则：默认禁止内网，`download_allow_private` 打开才允许） |
+| `max_pages` | `1` | 1 – 50（超范围 → 400 `INVALID_ARGUMENT`） |
+| `max_items` | `20` | 1 – `DOWNLOAD_BATCH_MAX_ITEMS`（200） |
+| `resolve` | `true` | 是否逐条打开播放页解析媒体地址；`false` 只回条目（快） |
+
+抓取用**设置快照**里的 `download_user_agent / referer / cookie / proxy / timeout_sec`，正文上限 `DOWNLOAD_PAGE_MAX_BYTES`（4 MB），并按 §14.1 的 `gzip, deflate` 协商解压；页间随机等待 1.5 – 3 秒、逐条播放页之间 1 – 2 秒，别把站点打疼。
+
+### 19.2 条目提取
+
+`catalog.extract_items(page_html, page_url)`：
+
+1. 优先取 class 里带 `video-unit` 的 `<a>`（实测的苹果CMS 模板）；没有就退到所有指向 `/detail/<id>.html` 的 `<a>`；
+2. `item_id` 取地址里的数字段，重复 `item_id` **只留第一次出现**（翻页重叠、页面重复推荐都靠它兜住）；
+3. 标题按 `div.video-unit__caption` → `img[alt]` → `a[title]` → 锚点文本 的顺序取，再走 `pageparse.clean_title`（十进制数字字符实体、`&nbsp;` 之类都在这里还原）；
+4. 封面取 `img[data-src]`，没有再取 `src`，一律 `urljoin` 成绝对地址；
+5. 顺带给出 `detail_url`（详情页）与 `play_url`（`/play/<id>-1-1.html`，实测的播放页形态），前端要单条重试就用它。
+
+**顺序就是页面上的顺序**，不做二次排序；没有可用条目就回空数组。
+
+### 19.3 翻页与停止条件
+
+`catalog.next_page_url(url)` 只按**文件名**推下一页：`.../71-2.html` → `.../71-3.html`，没有页号就补 `-2`（`.../71.html` → `.../71-2.html`），查询串保留、锚点丢掉；不是 `http(s)`、路径不以 `.html` 结尾就回空。
+
+不看页面上的「下一页」链接——实测分页导航只标到第 5 页，而分类实际有 11 页以上，信它反而少拿。
+
+抓取失败重试：每页最多 3 次（退避 1.5 s、3 s），播放页每条目最多 2 次。停止条件按优先级写入 `stopped_by`：
+
+| `stopped_by` | 含义 | `has_more` |
+|---|---|---|
+| `empty_page` | 翻到的下一页 0 条目（实测不存在的页也回 HTTP 200 而不是 404，只能按条目判到底） | `false` |
+| `duplicate_page` | 下一页一条新 `item_id` 都没有（站点把末页地址指向自己） | `false` |
+| `no_next_page` | 地址推不出下一页（如 `list.php?m=videolist&t=71`） | `false` |
+| `max_items` | 到达 `max_items` 上限，本页多余条目被截断 | `true` |
+| `max_pages` | 到达 `max_pages` 上限 | `true` |
+| `fetch_failed` | 第 2 页起抓不下来（重试都用完）；**已拿到的条目照样返回** | `false` |
+
+第 1 页就抓失败则直接报错（500 类 → `HTTP_STATUS`，超时 → `TIMEOUT`，SSRF/协议 → `URL_*`），不做静默空结果。
+
+### 19.4 逐条解析播放地址
+
+`resolve` 为真时逐条打开 `play_url`，正文交给 `catalog.resolve_media`（内部复用 `pageparse.extract_candidates`，含 `var player_aaaa={...,"url":"https:\/\/...\/index.m3u8"}` 这种转义 JSON）：
+
+- `media_url` = 得分最高的候选地址（`hls` 优先于 `dash`/直链），`kind` 取 `hls|dash|file`（`pageparse` 把直链叫 `file`）；
+- 单条失败**不整体失败**：该条目 `media_url` 留空、`kind` 留空、`error` 给中文原因，并计入 `unresolved`；
+- 条目自身标题为空时才用播放页标题补上。
+
+### 19.5 响应
+
+```json
+{
+  "ok": true,
+  "page_url": "http://…/<分类目录>/<编号>.html",   "category": "示例分类",
+  "pages_scanned": 1, "has_more": true, "stopped_by": "max_pages",
+  "resolved": 3, "unresolved": 1,
+  "items": [{
+    "item_id": "1001", "title": "示例条目标题",
+    "detail_url": "http://…/detail/1001.html",
+    "play_url": "http://…/play/1001-1-1.html",
+    "cover_url": "http://…/upload/1001.png",
+    "media_url": "http://…/media/1001/index.m3u8",
+    "kind": "hls", "error": ""
+  }]
+}
+```
+
+`category` 由 `catalog.extract_category` 取：`<h1>` → `<title>` → 面包屑最后一级，按 `_ | ｜ -` 切掉站名片段后走 `pageparse.clean_title`；取不到就是空串。`has_more` 是给前端的「还有下一页，继续导入」提示。
+
+前端把勾选的条目拼成 §3.1 的创建请求（`urls` = 各条 `media_url`，`titles` = 各条 `title`，必要时 `serial: true`），一次成组入库。
+
+### 19.6 组级串行
+
+下载组记录多一个布尔字段 **`serial`**（缺省 `false`），`GET /api/downloads/groups` 与 `GET /api/downloads/groups/{group_id}` 里原样回显。
+
+开关接口：`POST /api/downloads/groups/{group_id}/serial`，body `{"enabled": true|false}`，返回最新组详情；组不存在 → 404 `NOT_FOUND`。也可以在创建时用顶层 `serial` 或 `options.group_serial` 直接带上。
+
+调度语义（`_next_queue_index_locked`）：
+
+- 先看**本轮已经开跑**的任务属于哪些组；候选任务若属于「正在跑且 `serial` 为真」的组就跳过，**继续往后扫整条队列**——别的组照常填满并发；
+- 因此**全局并发数 `download_concurrency` 完全不变**，串行只约束这一组：同组同一时刻最多一条，取谁仍按「优先级 → 创建时间」；
+- 开关即时生效：调度循环 0.3 秒一轮，改完不用重启也不用手动踢一下；组记录的 `serial` 有内存缓存（`_group_flags`），进程重启后第一次扫到该组会回读组记录，队列里的老组照样串行；
+- 组的暂停 / 继续 / 取消 / 重试语义不变，串行不影响重试退避与优先级。
+
+### 19.7 非目标
+
+不执行 JavaScript：JS 渲染的列表页要嘛用「粘贴源码」式接口（`/api/downloads/parse` 收 `html`），要嘛让用户手动翻页分段导入；不做站点专用解析器、不认 Cookie 墙后的登录态之外的反爬（只带设置里的 UA/Referer/Cookie/代理）；不自动续翻到全部页（`max_pages` 上限 50，剩下的靠 `has_more` 让用户点「继续」）。
+
+### 19.8 测试
+
+`src/backend/tests/test_v0070_catalog_import.py`（18 例，全程离线：`http.server` 假站点 + 假 FFmpeg）：条目提取（数字字符实体标题、`data-src` 封面、锚点属性顺序不固定、保持页面顺序、重复 `item_id` 去重、垃圾输入不抛）、`next_page_url`（`71→71-2→71-3`、查询串保留、判不出回空）、`extract_category`、`resolve_media`（转义 JSON 的 m3u8、无媒体页）；服务级 `parse_catalog`：三页假站在第 3 页 0 条目 → `pages_scanned=3` / `stopped_by=empty_page` / `has_more=false`、`max_items` 截断、`max_pages` 停止、重复页停止、推不出下一页停止、第 1 页 500 报错并重试 3 次、第 2 页 500 保留已有条目、参数越界 400、逐条解析（一条无媒体 → `media_url=""` + 中文 `error`，整体仍 `ok`）；串行：串行组两条任务在全局并发 2 下**观测到的同时运行峰值 = 1**、非串行组峰值 = 2、`set_group_serial` 开关往返与组不存在 404、重启后冷缓存照样串行。
+
+> 环境说明：`tests/test_v0051_downloads.py` 的 9 例在这台 Linux 上本来就失败（`OUTPUT_DIR_INVALID 禁止访问系统目录: /tmp/dc-dl-*/share/downloads`）——临时目录落在 `config.POSIX_BLOCKED_PREFIXES` 里的 `/tmp`，开发机是 Windows 时不会命中；与本次改动无关（把改动挪开跑基线，失败数完全一样）。

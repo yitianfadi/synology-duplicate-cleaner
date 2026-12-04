@@ -45,7 +45,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import config, dash, hls, pageparse, timeutil
+from . import catalog, config, dash, hls, pageparse, timeutil
 from .errors import ApiError, invalid, not_found, path_not_allowed
 from .fsutil import (check_path_safety, is_safe_dir_name, writable_dir)
 from .video_similarity import (FFmpegTool, VideoSkip, VideoStopped,
@@ -82,6 +82,16 @@ _MAX_ERROR_CHARS = 400
 _NAME_MAX = 120
 _BAD_NAME_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
 _QUERY_RE = re.compile(r"\?[^\s'\"]*")
+
+# v0070 列表页批量导入（docs/DOWNLOAD_CONTRACT.md §19）
+_CATALOG_PAGE_ATTEMPTS = 3      # 列表页/播放页抓取最多尝试次数（退避 1.5×n 秒）
+_CATALOG_PLAY_ATTEMPTS = 2      # 播放页解析的重试次数
+_CATALOG_MAX_PAGES_LIMIT = 50   # max_pages 上限
+_CATALOG_DEFAULT_PAGES = 1
+_CATALOG_DEFAULT_ITEMS = 20     # max_items 缺省值
+# 停止条件：empty_page / duplicate_page / max_items / max_pages 之外，
+# fetch_failed（后续页抓不到）与 no_next_page（地址推不出下一页）也算收尾。
+_CATALOG_HAS_MORE_STOPS = (u"max_pages", u"max_items")
 
 
 class DownloadError(Exception):
@@ -1029,6 +1039,8 @@ class DownloadService(object):
         # v0052：网页解析得到的 Cookie/Referer 临时暂存（不进设置、不落盘）
         self._parse_sessions = {}
         self._parse_lock = threading.Lock()
+        # v0070：group_id → 是否串行（调度用的内存缓存，缺项时回读组记录）
+        self._group_flags = {}
         self._load_jobs()
 
     # -- 生命周期 -------------------------------------------------------
@@ -1128,20 +1140,55 @@ class DownloadService(object):
                 thread.start()
 
     def _next_queue_index_locked(self, now):
-        """按 (优先级高, 创建早) 取下一个可运行任务；自动重试未到期的先跳过。"""
+        """按 (优先级高, 创建早) 取下一个可运行任务；自动重试未到期的先跳过。
+
+        v0070 组级串行：标记为 `serial` 的下载组同一时刻只允许跑一个任务。
+        这里只是**跳过**被串行闸门锁住的候选，然后继续往后扫队列 —— 所以别的组
+        照常起跑，全局 `download_concurrency` 不变（串行只限本组）。
+        """
         best_index = None
         best_key = None
+        # 先算一次「当前正在运行的组」，避免每个候选都去回读组记录
+        running_groups = set()
+        for running_id in self._running:
+            running_job = self._jobs.get(running_id)
+            if running_job is not None and running_job.group_id:
+                running_groups.add(running_job.group_id)
         for index, job_id in enumerate(self._queue):
             job = self._jobs.get(job_id)
             if job is None or job.status != STATUS_QUEUED:
                 continue
             if job.retry_at and job.retry_at > now:
                 continue
+            if job.group_id and job.group_id in running_groups and \
+                    self._group_serial_locked(job.group_id):
+                # 本组已有任务在跑：串行组的新任务继续排队
+                continue
             key = (-int(job.priority or 0), job.created_epoch)
             if best_key is None or key < best_key:
                 best_key = key
                 best_index = index
         return best_index
+
+    def _group_serial_locked(self, group_id):
+        """这一组是否串行：先查缓存，没有就回读一次组记录并写回缓存。
+
+        必须在持有 `self._lock` 时调用。服务重启后队列里的老组也能生效：
+        缓存是空的，第一次扫到它就去 SQLite 读 `serial`。
+        """
+        if not group_id:
+            return False
+        cached = self._group_flags.get(group_id)
+        if cached is not None:
+            return cached
+        try:
+            record = self.store.load_download_group(group_id)
+        except Exception:  # pragma: no cover - 存储层异常不拦调度
+            logger.exception(u"下载组串行标记读取失败: %s", group_id)
+            record = None
+        enabled = bool((record or {}).get("serial"))
+        self._group_flags[group_id] = enabled
+        return enabled
 
     def _run_job(self, job):
         try:
@@ -2574,6 +2621,212 @@ class DownloadService(object):
         for key, _value in ordered[:max(1, len(ordered) // 2)]:
             self._parse_sessions.pop(key, None)
 
+    # -- 对外：列表页批量导入（v0070，docs/DOWNLOAD_CONTRACT.md §19） ---
+    def _catalog_client(self, settings, allow_private):
+        """列表页 / 播放页共用的抓取客户端（构造参数照抄 `parse_target`）。
+
+        必须复用 `_HttpClient.read_raw`：实测这类站点对没声明
+        `Accept-Encoding: gzip, deflate` 的客户端会返回 **brotli 正文却不带
+        Content-Encoding**（本机没有 brotli 库就成了乱码，表现为「解析不到条目」）；
+        `read_raw` 已主动声明 `config.DOWNLOAD_TEXT_ACCEPT_ENCODING` 并按
+        `decompress_body` 解压，所以不要再手写 urllib 抓取。
+        """
+        return _HttpClient(
+            timeout=float(settings.get("download_timeout_sec")
+                          or config.DOWNLOAD_DEFAULT_TIMEOUT_SEC),
+            user_agent=settings.get("download_user_agent")
+            or config.DOWNLOAD_DEFAULT_USER_AGENT,
+            referer=settings.get("download_referer") or u"",
+            cookie=settings.get("download_cookie") or u"",
+            proxy=settings.get("download_proxy") or u"",
+            allow_private=allow_private)
+
+    def _catalog_fetch(self, client, url, attempts):
+        """抓一个页面正文（最多试 `attempts` 次，退避 1.5×n 秒）。
+
+        返回 `(解码后的正文, 跟随重定向后的最终地址)`；失败抛 `DownloadError`
+        （SSRF / HTTP 状态 / 超时都由 `_HttpClient.open` 归一成同款错误码）。
+        """
+        total = max(1, int(attempts))
+        last = None
+        for attempt in range(total):
+            try:
+                raw, headers, final_url = client.read_raw(
+                    url, limit=config.DOWNLOAD_PAGE_MAX_BYTES)
+                return pageparse.decode_body(
+                    raw, headers.get("Content-Type") if headers else u""), \
+                    final_url or url
+            except DownloadError as exc:
+                last = exc
+            except Exception as exc:  # pragma: no cover - 兜底也按可重试处理
+                last = DownloadError("HTTP_STATUS",
+                                     u"页面读取失败: %s" % exc,
+                                     {"url": _sanitize_error(url)})
+            if attempt + 1 >= total:
+                break
+            time.sleep(1.5 * (attempt + 1))
+        raise last or DownloadError("HTTP_STATUS", u"页面读取失败")
+
+    def _catalog_int(self, value, default, low, high, label):
+        """把 payload 里的数字参数夹进范围，非法值直接 400。"""
+        if value in (None, u""):
+            number = default
+        else:
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                raise invalid(u"%s 必须是整数" % label)
+        if number < low or number > high:
+            raise invalid(u"%s 需在 %d–%d 之间" % (label, low, high))
+        return number
+
+    def parse_catalog(self, user, payload):
+        """列表页批量导入：翻页取条目，可选逐条解析出播放地址（m3u8）。
+
+        payload：`{"url": 列表页地址, "max_pages": 1..50, "max_items": 1..200,
+        "resolve": true}`。
+
+        停止条件**只认**「本页 0 条目」/「本页条目全是已见过的」/「条目数达上限」/
+        「页数用完」：实测这类站点的分页导航只标 1–5 但实际有 11 页以上，而且
+        不存在的页（如 `71-999.html`）也回 HTTP 200、只是页面里 0 个条目 ——
+        所以绝不能相信导航页码。第一页就抓失败 → `ApiError`（与 `/parse` 同款错误
+        码）；后续页失败 → 停止并保留已拿到的条目。`resolve` 失败的条目只带
+        `media_url=""` + `error`，不算整体失败。
+        """
+        settings = self._settings_snapshot()
+        if not isinstance(payload, dict):
+            raise invalid(u"请求体必须是 JSON 对象")
+        page_url = str(payload.get("url") or u"").strip()
+        if not page_url:
+            raise invalid(u"请提供列表页地址")
+        allow_private = bool(settings.get("download_allow_private"))
+        try:
+            assert_url_allowed(page_url, allow_private)
+        except DownloadError as exc:
+            raise ApiError(exc.code, exc.message, details=exc.details)
+        max_pages = self._catalog_int(
+            payload.get("max_pages"), _CATALOG_DEFAULT_PAGES, 1,
+            _CATALOG_MAX_PAGES_LIMIT, u"max_pages")
+        max_items = self._catalog_int(
+            payload.get("max_items"), _CATALOG_DEFAULT_ITEMS, 1,
+            config.DOWNLOAD_BATCH_MAX_ITEMS, u"max_items")
+        resolve_flag = payload.get("resolve")
+        resolve = True if resolve_flag is None else bool(resolve_flag)
+
+        items = []
+        seen_ids = set()
+        category = u""
+        scanned = 0
+        stopped_by = u""
+        final_url = page_url
+        client = self._catalog_client(settings, allow_private)
+        try:
+            for _page in range(max_pages):
+                try:
+                    body, fetched_url = self._catalog_fetch(
+                        client, page_url, _CATALOG_PAGE_ATTEMPTS)
+                except DownloadError as exc:
+                    if scanned == 0:
+                        raise ApiError(exc.code, exc.message,
+                                       details=exc.details)
+                    # 后面的页抓不到：不整体失败，交已得结果
+                    stopped_by = u"fetch_failed"
+                    break
+                scanned += 1
+                final_url = fetched_url or final_url
+                raw_items = catalog.extract_items(body, final_url)
+                if not category:
+                    category = catalog.extract_category(body, final_url)
+                fresh = [item for item in raw_items
+                         if item.get("item_id")
+                         and item["item_id"] not in seen_ids]
+                if not raw_items:
+                    stopped_by = u"empty_page"
+                    break
+                if not fresh:
+                    stopped_by = u"duplicate_page"
+                    break
+                room = max_items - len(items)
+                if len(fresh) > room:
+                    # 超出上限：本页截断，剩下的等下一次从 has_more 处继续
+                    fresh = fresh[:room]
+                    stopped_by = u"max_items"
+                for item in fresh:
+                    seen_ids.add(item["item_id"])
+                    items.append(item)
+                if stopped_by:
+                    break
+                if scanned >= max_pages:
+                    stopped_by = u"max_pages"
+                    break
+                nxt = catalog.next_page_url(final_url or page_url)
+                if not nxt:
+                    stopped_by = u"no_next_page"
+                    break
+                page_url = nxt
+                # 抓下一站前歇一下，别把对方的列表页打爆
+                time.sleep(random.uniform(1.5, 3.0))
+        finally:
+            client.close()
+
+        resolved = 0
+        unresolved = 0
+        if resolve and items:
+            play_client = self._catalog_client(settings, allow_private)
+            try:
+                for index, item in enumerate(items):
+                    if index:
+                        time.sleep(random.uniform(1.0, 2.0))
+                    play_url = item.get("play_url") or u""
+                    if not play_url:
+                        item["error"] = u"缺少播放页地址"
+                        unresolved += 1
+                        continue
+                    try:
+                        play_body, _play_url = self._catalog_fetch(
+                            play_client, play_url, _CATALOG_PLAY_ATTEMPTS)
+                    except DownloadError as exc:
+                        item["error"] = _sanitize_error(
+                            exc.message,
+                            settings.get("download_cookie") or u"")[
+                            :_MAX_ERROR_CHARS]
+                        unresolved += 1
+                        continue
+                    media = catalog.resolve_media(play_body, play_url)
+                    if not item.get("title") and media.get("title"):
+                        # 列表页没给标题时用播放页标题兜底
+                        item["title"] = media["title"]
+                    if media.get("media_url"):
+                        item["media_url"] = media["media_url"]
+                        item["kind"] = media.get("kind") or u""
+                        resolved += 1
+                    else:
+                        item["error"] = u"播放页里没有可用的媒体地址"
+                        unresolved += 1
+            finally:
+                play_client.close()
+
+        return {
+            "ok": True,
+            "page_url": final_url,
+            "category": category,
+            "pages_scanned": scanned,
+            "has_more": stopped_by in _CATALOG_HAS_MORE_STOPS,
+            "stopped_by": stopped_by,
+            "resolved": resolved,
+            "unresolved": unresolved,
+            "items": [{
+                "item_id": item.get("item_id") or u"",
+                "title": item.get("title") or u"",
+                "detail_url": item.get("detail_url") or u"",
+                "play_url": item.get("play_url") or u"",
+                "cover_url": item.get("cover_url") or u"",
+                "media_url": item.get("media_url") or u"",
+                "kind": item.get("kind") or u"",
+                "error": item.get("error") or u"",
+            } for item in items],
+        }
+
     # -- 对外：创建 -----------------------------------------------------
     def create(self, user, payload):
         # v0058：下载是独立功能，不再受 download_enabled 开关限制。
@@ -2609,6 +2862,8 @@ class DownloadService(object):
             session = self._peek_parse_session(
                 raw_options.get("parse_session"))
         options = self._options_for(settings, raw_options)
+        # v0070：组级串行 —— 这一组同一时刻只跑一个任务（全局并发数不变）
+        serial = self._payload_group_serial(payload, raw_options)
         # v0064：{地址: 页面标题} —— 解析出来的标题用来给任务/文件命名
         title_map = self._titles_for(payload.get("titles"), cleaned)
         if session:
@@ -2631,7 +2886,7 @@ class DownloadService(object):
             group = self._create_group_locked(
                 payload.get("group_title") or u"",
                 options.get("output_dir") or u"",
-                cleaned)
+                cleaned, serial)
             created = []
             for url in cleaned:
                 job = DownloadJob(make_job_id(), url, group_id=group["group_id"],
@@ -2653,6 +2908,19 @@ class DownloadService(object):
             "group": self._group_view(group),
             "jobs": [job.snapshot() for job in created],
         }
+
+    @staticmethod
+    def _payload_group_serial(payload, raw_options):
+        """v0070：读创建请求里的「本组串行」标记。
+
+        优先 `payload["serial"]`（前端主字段），其次 `options.group_serial`；
+        两处都没给就是 False（组记录里始终写死 True/False，字段形状稳定）。
+        """
+        if "serial" in payload:
+            return bool(payload.get("serial"))
+        if isinstance(raw_options, dict) and "group_serial" in raw_options:
+            return bool(raw_options.get("group_serial"))
+        return False
 
     def _titles_for(self, raw, urls):
         """v0064：把 `{地址: 页面标题}` 清洗成可用的任务标题。
@@ -2867,12 +3135,28 @@ class DownloadService(object):
             ordered.append(item)
         recent = [job for job in jobs if job.status in FINAL_STATUSES]
         recent.sort(key=lambda item: item.finished_epoch or 0, reverse=True)
+        active_items = [job.snapshot() for job in active[:active_limit]]
+        queued_items = ordered[:queued_limit]
+        paused_items = [job.snapshot() for job in paused[:queued_limit]]
+        recent_items = [job.snapshot() for job in recent[:recent_limit]]
+        # v0070：批量导入的组可以串行，队列里的任务快照带上所属组的标记，
+        # 前端在任务行显示「串行」徽标（组详情接口本身已有 serial 字段）。
+        with self._lock:
+            for item in (active_items + queued_items + paused_items
+                         + recent_items):
+                group_id = item.get("group_id") or u""
+                if not group_id:
+                    continue
+                item["group"] = {
+                    "group_id": group_id,
+                    "serial": bool(self._group_serial_locked(group_id)),
+                }
         return {
             "ok": True,
-            "active": [job.snapshot() for job in active[:active_limit]],
-            "queued": ordered[:queued_limit],
-            "paused": [job.snapshot() for job in paused[:queued_limit]],
-            "recent": [job.snapshot() for job in recent[:recent_limit]],
+            "active": active_items,
+            "queued": queued_items,
+            "paused": paused_items,
+            "recent": recent_items,
             "counts": self.counts(),
             "concurrency": self._concurrency(),
             # v0053：下载目录空间看板
@@ -3149,7 +3433,7 @@ class DownloadService(object):
         return rows
 
     # -- 批量组 ---------------------------------------------------------
-    def _create_group_locked(self, title, output_dir, urls):
+    def _create_group_locked(self, title, output_dir, urls, serial=False):
         now = time.time()
         group = {
             "group_id": make_group_id(),
@@ -3158,6 +3442,8 @@ class DownloadService(object):
             "output_dir": output_dir,
             "url_count": len(urls),
             "job_ids": [],
+            # v0070：组级串行标记（调度闸门只看这一个字段）
+            "serial": bool(serial),
             "created_epoch": now,
             "updated_epoch": now,
         }
@@ -3199,6 +3485,24 @@ class DownloadService(object):
         return {"ok": True,
                 "groups": [self._group_view(record) for record in records]}
 
+    def set_group_serial(self, group_id, enabled):
+        """v0070：打开/关闭某个下载组的「串行」标记。
+
+        语义只限本组：这一组一次只跑一个任务，别的组与全局
+        `download_concurrency` 都不受影响。已在跑的任务不会被中断，
+        闸门从下一个待调度任务开始生效。组不存在 → 404。
+        """
+        record = self._group_locked(group_id)
+        if record is None:
+            raise not_found(u"下载组不存在: %s" % group_id)
+        record["serial"] = bool(enabled)
+        with self._lock:
+            self._save_group_locked(record)
+            # 调度缓存立刻跟上，否则队列要等下一次回读才生效
+            self._group_flags[record.get("group_id") or group_id] = \
+                bool(enabled)
+        return self.get_group(group_id)
+
     def _group_view(self, record):
         job_ids = list(record.get("job_ids") or [])
         with self._lock:
@@ -3210,6 +3514,8 @@ class DownloadService(object):
         total = len(jobs) or int(record.get("url_count") or 0)
         finished = sum(counts.get(status, 0) for status in FINAL_STATUSES)
         view = dict(record)
+        # v0070：组记录里始终有 serial（老记录缺字段时给默认值，前端字段稳定）
+        view["serial"] = bool(record.get("serial"))
         view.update({
             "ok": True,
             "jobs": [job.snapshot() for job in jobs],

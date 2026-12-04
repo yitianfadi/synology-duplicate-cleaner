@@ -347,6 +347,9 @@ class Api(object):
             # v0052：播放网页解析（HTML / 源码 / curl → 候选媒体地址）
             ("POST", re.compile(r"^/api/downloads/parse$"),
              self._download_parse, False),
+            # v0070：列表页批量导入（苹果CMS/MacCMS 列表页 → 条目 + 播放地址）
+            ("POST", re.compile(r"^/api/downloads/catalog$"),
+             self._download_catalog, False),
             ("GET", re.compile(r"^/api/downloads/queue$"),
              self._download_queue, False),
             # v0053：批量操作 / 任务导出（必须排在 {job_id} 通用路由之前）
@@ -372,6 +375,10 @@ class Api(object):
              self._download_groups, False),
             ("GET", re.compile(r"^/api/downloads/groups/(?P<group_id>[^/]+)$"),
              self._download_group, False),
+            # v0070：组级串行开关（必须排在既有 {action} 组控制路由之前）
+            ("POST", re.compile(
+                r"^/api/downloads/groups/(?P<group_id>[^/]+)/serial$"),
+             self._download_group_serial, False),
             ("POST", re.compile(
                 r"^/api/downloads/groups/(?P<group_id>[^/]+)/"
                 r"(?P<action>pause|resume|cancel|retry)$"),
@@ -777,6 +784,12 @@ class Api(object):
         body = _json_body(request)
         return json_response(service.parse_target(session.user, body))
 
+    # v0070：列表页批量导入（docs/DOWNLOAD_CONTRACT.md §19）
+    def _download_catalog(self, request, session, params):
+        service = self._require_download_admin(session)
+        body = _json_body(request)
+        return json_response(service.parse_catalog(session.user, body))
+
     def _download_subs_service(self):
         service = getattr(self.services, "download_subs", None)
         if service is None:
@@ -916,6 +929,13 @@ class Api(object):
     def _download_group(self, request, session, params):
         service = self._require_download_admin(session)
         return json_response(service.get_group(params["group_id"]))
+
+    # v0070：组级串行开关（{"enabled": true|false}；缺省按 false 处理）
+    def _download_group_serial(self, request, session, params):
+        service = self._require_download_admin(session)
+        body = _json_body(request, required=False) or {}
+        return json_response(service.set_group_serial(
+            params["group_id"], bool(body.get("enabled"))))
 
     def _download_group_control(self, request, session, params):
         service = self._require_download_admin(session)

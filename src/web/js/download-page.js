@@ -6,9 +6,9 @@
 
 import { api, errorMessage } from './api.js';
 import { els, state } from './state.js';
-import { clear, el, hide, setHidden, setText, show } from './dom.js';
+import { byId, clear, el, hide, setHidden, setBusy, setText, show } from './dom.js';
 import { fmtBytes, fmtDateTime, fmtElapsed } from './format.js';
-import { confirmDialog } from './modal.js';
+import { closeModal, confirmDialog, openModal } from './modal.js';
 import { toast } from './toast.js';
 
 var POLL_MS = 2000;
@@ -119,11 +119,31 @@ function actionButton(label, className, handler) {
   });
 }
 
-function renderJobRow(job) {
+/* v0069：组级串行开关——队列里给串行组的任务加「串行」徽标。
+   组的视图可能挂在任务上（job.group），也可能在快照的 groups 里，两种都认。 */
+function collectGroupViews(snapshot) {
+  var groups = {};
+  var raw = snapshot && snapshot.groups;
+  if (Array.isArray(raw)) {
+    raw.forEach(function (group) {
+      if (group && group.group_id) { groups[group.group_id] = group; }
+    });
+  } else if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach(function (key) { groups[key] = raw[key]; });
+  }
+  return groups;
+}
+
+function renderJobRow(job, group) {
+  var serialBadge = group && group.serial
+    ? el('span', { className: 'badge badge-purple', text: '串行',
+                   attrs: { title: '本组一次只下载一个视频' } })
+    : null;
   var info = el('div', { className: 'download-row-info' }, [
     el('div', { className: 'download-row-title' }, [
       jobBadge(job),
-      el('span', { className: 'download-row-name', text: job.title || job.url || '未命名' })
+      el('span', { className: 'download-row-name', text: job.title || job.url || '未命名' }),
+      serialBadge
     ]),
     el('div', { className: 'muted download-row-stage', text: stageText(job) }),
     el('div', { className: 'muted download-row-meta', text: jobMeta(job) })
@@ -211,7 +231,13 @@ function renderJobs(snapshot) {
   var paused = (snapshot && snapshot.paused) || [];
   var recent = (snapshot && snapshot.recent) || [];
   var rows = active.concat(queued, paused, recent);
-  rows.forEach(function (job) { list.appendChild(renderJobRow(job)); });
+  var groupViews = collectGroupViews(snapshot);
+  rows.forEach(function (job) {
+    var group = (job.group && typeof job.group === 'object')
+      ? job.group
+      : (job.group_id ? groupViews[job.group_id] : null);
+    list.appendChild(renderJobRow(job, group || null));
+  });
   setHidden(els.downloadEmpty, rows.length > 0);
   setHidden(els.downloadRecentEmpty, true);
 
@@ -703,6 +729,392 @@ function clearCandidates() {
   parseError('');
 }
 
+/* v0069：从列表页导入——解析分类列表页里的条目，勾选后成组提交下载。 */
+var CATALOG_PAGE_SIZE = 20;
+var CATALOG_URL_PLACEHOLDER = 'https://cd6h1dpi.1pondo36.xyz/list/7.html';
+
+var catalog = {
+  busy: false,
+  submitting: false,
+  res: null,
+  items: [],
+  selected: {},   // 条目下标 -> 是否勾选（只允许勾有 media_url 的）
+  page: 0,
+  ui: null        // 打开弹窗时的控件引用，关闭后清掉
+};
+
+function catalogDefaultTitle() {
+  var d = new Date();
+  function p(n) { return n < 10 ? '0' + n : String(n); }
+  return '列表页导入 ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function catalogItemDownloadable(item) {
+  return !!(item && item.media_url);
+}
+
+// 全选状态按全部页统计，不只是当前页
+function catalogSelectionCount() {
+  var total = 0;
+  var picked = 0;
+  catalog.items.forEach(function (item, index) {
+    if (!catalogItemDownloadable(item)) { return; }
+    total += 1;
+    if (catalog.selected[index]) { picked += 1; }
+  });
+  return { total: total, picked: picked };
+}
+
+function catalogSelectedItems() {
+  var out = [];
+  catalog.items.forEach(function (item, index) {
+    if (catalogItemDownloadable(item) && catalog.selected[index]) { out.push(item); }
+  });
+  return out;
+}
+
+function renderCatalogRows() {
+  var ui = catalog.ui;
+  if (!ui || !ui.tbody) { return; }
+  clear(ui.tbody);
+  var start = catalog.page * CATALOG_PAGE_SIZE;
+  var rows = catalog.items.slice(start, start + CATALOG_PAGE_SIZE);
+  rows.forEach(function (item, offset) {
+    var index = start + offset;
+    var downloadable = catalogItemDownloadable(item);
+    var box = el('input', {
+      attrs: {
+        type: 'checkbox',
+        'data-catalog-index': String(index),
+        'aria-label': '选择 ' + (item.title || item.item_id || '条目'),
+        disabled: !downloadable
+      }
+    });
+    box.checked = downloadable && !!catalog.selected[index];
+    box.addEventListener('change', function () {
+      catalog.selected[index] = box.checked && downloadable;
+      syncCatalogSelection();
+    });
+    var status;
+    if (downloadable) {
+      status = el('span', { className: 'badge badge-green', text: '已取到地址' });
+    } else {
+      status = el('div', {}, [
+        el('span', { className: 'badge badge-gray', text: '未解析' }),
+        item.error ? el('div', {
+          className: 'muted', text: item.error, attrs: { title: item.error }
+        }) : null
+      ]);
+    }
+    ui.tbody.appendChild(el('tr', {
+      className: 'catalog-row' + (downloadable ? '' : ' catalog-row-unresolved')
+    }, [
+      el('td', {}, [box]),
+      el('td', { className: 'catalog-row-title', text: item.title || '未命名',
+                 attrs: { title: item.title || '' } }),
+      el('td', { text: item.item_id || '—' }),
+      el('td', {}, [status])
+    ]));
+  });
+  syncCatalogSelection();
+}
+
+function syncCatalogSelection() {
+  var ui = catalog.ui;
+  if (!ui) { return; }
+  var counts = catalogSelectionCount();
+  if (ui.selectAll) {
+    ui.selectAll.disabled = counts.total === 0;
+    ui.selectAll.checked = counts.total > 0 && counts.picked === counts.total;
+    ui.selectAll.indeterminate = counts.picked > 0 && counts.picked < counts.total;
+  }
+  var totalPages = Math.max(1, Math.ceil(catalog.items.length / CATALOG_PAGE_SIZE));
+  if (ui.pageInfo) {
+    setText(ui.pageInfo, '第 ' + (catalog.page + 1) + '/' + totalPages +
+      ' 页 · 共 ' + catalog.items.length + ' 条');
+  }
+  if (ui.prevBtn) { ui.prevBtn.disabled = catalog.page <= 0; }
+  if (ui.nextBtn) { ui.nextBtn.disabled = catalog.page >= totalPages - 1; }
+  setHidden(ui.pager, catalog.items.length <= CATALOG_PAGE_SIZE);
+  setText(ui.pickedHint, counts.picked ? ('已选 ' + counts.picked + ' 条') : '');
+  if (ui.submitBtn && !catalog.submitting) {
+    ui.submitBtn.disabled = counts.picked === 0;
+  }
+}
+
+function renderCatalogResult(res) {
+  var ui = catalog.ui;
+  if (!ui) { return; }
+  catalog.items = (res && res.items) || [];
+  catalog.selected = {};
+  catalog.items.forEach(function (item, index) {
+    catalog.selected[index] = catalogItemDownloadable(item);
+  });
+  catalog.page = 0;
+  var resolved = Number(res && res.resolved) || catalog.items.filter(function (item) {
+    return catalogItemDownloadable(item);
+  }).length;
+  setText(ui.status, '已扫描 ' + (Number(res && res.pages_scanned) || 0) + ' 页 · 共 ' +
+    catalog.items.length + ' 条 · 已取到地址 ' + resolved + ' 条' +
+    (res && res.unresolved ? ' · 未取到 ' + res.unresolved + ' 条' : ''));
+  var more = '';
+  if (res && res.has_more) { more = '该分类还有更多页，可提高页数再导入。'; }
+  else if (res && res.stopped_by === 'empty_page') { more = '已到最后一页。'; }
+  setText(ui.moreHint, more);
+  setHidden(ui.moreHint, !more);
+  setHidden(ui.tableWrap, catalog.items.length === 0);
+  setHidden(ui.empty, catalog.items.length > 0);
+  if (ui.groupInput && !ui.groupInput.value.trim()) {
+    var category = ((res && res.category) || '').trim();
+    ui.groupInput.value = category || catalogDefaultTitle();
+  }
+  renderCatalogRows();
+}
+
+async function catalogParse() {
+  var ui = catalog.ui;
+  if (!ui || catalog.busy) { return; }
+  var url = String(ui.urlInput.value || '').trim();
+  if (!url) {
+    setText(ui.error, '请先填写列表页地址。');
+    show(ui.error);
+    return;
+  }
+  var pages = parseInt(ui.pagesInput.value, 10);
+  pages = Math.min(50, Math.max(1, isNaN(pages) ? 1 : pages));
+  ui.pagesInput.value = String(pages);
+  var maxItems = parseInt(ui.maxItemsInput.value, 10);
+  maxItems = Math.min(200, Math.max(1, isNaN(maxItems) ? 20 : maxItems));
+  ui.maxItemsInput.value = String(maxItems);
+  catalog.busy = true;
+  hide(ui.error);
+  hide(ui.tableWrap);
+  hide(ui.empty);
+  setText(ui.moreHint, '');
+  hide(ui.moreHint);
+  setText(ui.status, '正在解析列表页（页数 ' + pages + '，每页最多 ' + maxItems +
+    ' 条），页数多时要等一会儿…');
+  show(ui.status);
+  setBusy(ui.parseBtn, true, '解析中…');
+  try {
+    var res = await api('/api/downloads/catalog', {
+      method: 'POST',
+      body: { url: url, max_pages: pages, max_items: maxItems, resolve: true },
+      timeout: 120000
+    });
+    catalog.res = res;
+    renderCatalogResult(res);
+    toast('解析完成，共 ' + catalog.items.length + ' 条', 'success');
+  } catch (err) {
+    setText(ui.status, '');
+    hide(ui.status);
+    setText(ui.error, errorMessage(err, '解析失败。'));
+    show(ui.error);
+  } finally {
+    setBusy(ui.parseBtn, false);
+    catalog.busy = false;
+  }
+}
+
+async function submitCatalogGroup() {
+  var ui = catalog.ui;
+  if (!ui || catalog.submitting) { return; }
+  var items = catalogSelectedItems();
+  if (!items.length) {
+    toast('请先勾选要下载的条目', 'error');
+    return;
+  }
+  var urls = [];
+  var titles = {};
+  items.forEach(function (item) {
+    var url = item.media_url;
+    if (!url || urls.indexOf(url) !== -1) { return; }
+    urls.push(url);
+    var title = (item.title || '').trim();
+    if (title) { titles[url] = title; }
+  });
+  var groupTitle = String(ui.groupInput.value || '').trim() || catalogDefaultTitle();
+  var serial = !!ui.serialInput.checked;
+  catalog.submitting = true;
+  setBusy(ui.submitBtn, true, '提交中…');
+  hide(ui.error);
+  try {
+    var res = await api('/api/downloads', {
+      method: 'POST',
+      body: {
+        urls: urls,
+        titles: titles,
+        group_title: groupTitle,
+        serial: serial
+      },
+      timeout: 30000
+    });
+    var created = (res && res.jobs) || [];
+    toast('已提交 ' + (created.length || urls.length) + ' 条', 'success');
+    closeModal(true);
+    refreshDownloadQueue();
+  } catch (err) {
+    setText(ui.error, errorMessage(err, '提交失败。'));
+    show(ui.error);
+  } finally {
+    catalog.submitting = false;
+    setBusy(ui.submitBtn, false);
+    syncCatalogSelection();
+  }
+}
+
+function openCatalogImportModal() {
+  // 每次打开都从干净状态开始：上次的条目与勾选不跨弹窗保留
+  catalog.res = null;
+  catalog.items = [];
+  catalog.selected = {};
+  catalog.page = 0;
+  var urlInput = el('input', {
+    attrs: { type: 'text', placeholder: CATALOG_URL_PLACEHOLDER,
+             autocomplete: 'off', spellcheck: 'false' }
+  });
+  var pagesInput = el('input', {
+    attrs: { type: 'number', min: '1', max: '50', value: '1' }
+  });
+  var maxItemsInput = el('input', {
+    attrs: { type: 'number', min: '1', max: '200', value: '20' }
+  });
+  var parseBtn = el('button', {
+    className: 'btn btn-primary', attrs: { type: 'button' }, text: '解析',
+    on: { click: function () { catalogParse(); } }
+  });
+  var status = el('p', { className: 'muted', attrs: { role: 'status' }, text: '' });
+  var moreHint = el('p', { className: 'hint', text: '' });
+  var error = el('p', { className: 'field-error', attrs: { role: 'alert' }, text: '' });
+  hide(error);
+  hide(status);
+  hide(moreHint);
+
+  var selectAll = el('input', { attrs: { type: 'checkbox', 'aria-label': '全选' } });
+  selectAll.addEventListener('change', function () {
+    var pick = selectAll.checked;
+    catalog.items.forEach(function (item, index) {
+      if (catalogItemDownloadable(item)) { catalog.selected[index] = pick; }
+    });
+    renderCatalogRows();
+  });
+  var tbody = el('tbody');
+  var table = el('table', { className: 'data-table' }, [
+    el('thead', {}, [el('tr', {}, [
+      el('th', { attrs: { scope: 'col' } }, [selectAll]),
+      el('th', { text: '标题', attrs: { scope: 'col' } }),
+      el('th', { text: 'ID', attrs: { scope: 'col' } }),
+      el('th', { text: '状态', attrs: { scope: 'col' } })
+    ])]),
+    tbody
+  ]);
+  var tableWrap = el('div', { className: 'table-wrap catalog-table-wrap' }, [table]);
+  hide(tableWrap);
+  var empty = el('div', { className: 'state-box state-empty', text: '没有解析到条目。' });
+  hide(empty);
+
+  var prevBtn = el('button', {
+    className: 'btn btn-link btn-sm', attrs: { type: 'button' }, text: '上一页',
+    on: {
+      click: function () {
+        if (catalog.page > 0) { catalog.page -= 1; renderCatalogRows(); }
+      }
+    }
+  });
+  var nextBtn = el('button', {
+    className: 'btn btn-link btn-sm', attrs: { type: 'button' }, text: '下一页',
+    on: {
+      click: function () {
+        var totalPages = Math.max(1,
+          Math.ceil(catalog.items.length / CATALOG_PAGE_SIZE));
+        if (catalog.page < totalPages - 1) { catalog.page += 1; renderCatalogRows(); }
+      }
+    }
+  });
+  var pageInfo = el('span', { className: 'muted', text: '' });
+  var pager = el('div', { className: 'catalog-pager' }, [prevBtn, pageInfo, nextBtn]);
+  hide(pager);
+
+  var groupInput = el('input', {
+    attrs: { type: 'text', placeholder: '组名', autocomplete: 'off', spellcheck: 'false' }
+  });
+  var serialInput = el('input', { attrs: { type: 'checkbox' } });
+  serialInput.checked = true;
+  var submitBtn = el('button', {
+    className: 'btn btn-primary', attrs: { type: 'button', disabled: true },
+    text: '加入下载',
+    on: { click: function () { submitCatalogGroup(); } }
+  });
+  var pickedHint = el('span', { className: 'muted', text: '' });
+
+  var closeBtn = el('button', {
+    className: 'btn btn-ghost', attrs: { type: 'button' }, text: '关闭',
+    on: { click: function () { closeModal(true); } }
+  });
+
+  var body = el('div', {}, [
+    el('div', { className: 'field' }, [
+      el('label', { text: '列表页地址' }), urlInput
+    ]),
+    el('p', { className: 'hint',
+      text: '粘贴视频站的列表页 / 分类页地址，解析出这一页里的视频条目并逐条取真实地址。' }),
+    el('div', { className: 'form-grid' }, [
+      el('div', { className: 'field' }, [
+        el('label', { text: '页数' }), pagesInput
+      ]),
+      el('div', { className: 'field' }, [
+        el('label', { text: '条数上限' }), maxItemsInput
+      ]),
+      el('div', { className: 'field field-wide' }, [
+        parseBtn,
+        el('p', { className: 'hint',
+          text: '默认只取第 1 页 20 条；页与页之间会间隔几秒，页数越多越慢。' +
+            '一条视频约 1.1 GiB、约 2 分钟下完；一个分类实测 11 页以上、每页 20 条。' })
+      ])
+    ]),
+    status, moreHint, error,
+    el('div', { className: 'modal-section' }, [
+      tableWrap, empty, pager
+    ]),
+    el('div', { className: 'modal-section' }, [
+      el('div', { className: 'modal-section-title', text: '加入下载' }),
+      el('div', { className: 'field' }, [
+        el('label', { text: '组名' }), groupInput
+      ]),
+      el('div', { className: 'subtitle-submit-row' }, [
+        el('label', { className: 'check' }, [
+          serialInput,
+          el('span', { text: '本组串行（一次只下载一个）' })
+        ]),
+        submitBtn, pickedHint
+      ]),
+      el('p', { className: 'hint',
+        text: '串行指本组同时只下载一个视频，第三方 CDN 下更稳；不勾选则与其他任务并行。' })
+    ])
+  ]);
+
+  var modal = openModal({
+    title: '导入列表页',
+    subtitle: '把分类列表页里的视频成组导入下载',
+    size: 'xl',
+    body: body,
+    footer: [closeBtn],
+    initialFocus: urlInput,
+    onClose: function () { catalog.ui = null; }
+  });
+  urlInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') { event.preventDefault(); catalogParse(); }
+  });
+  catalog.ui = {
+    urlInput: urlInput, pagesInput: pagesInput, maxItemsInput: maxItemsInput,
+    parseBtn: parseBtn, status: status, moreHint: moreHint, error: error,
+    selectAll: selectAll, tbody: tbody, tableWrap: tableWrap, empty: empty,
+    pager: pager, prevBtn: prevBtn, nextBtn: nextBtn, pageInfo: pageInfo,
+    groupInput: groupInput, serialInput: serialInput, submitBtn: submitBtn,
+    pickedHint: pickedHint, modal: modal
+  };
+}
+
 async function submitDownloads() {
   var ds = downloadState();
   if (ds.submitting || !els.downloadUrls) { return; }
@@ -997,6 +1409,11 @@ export function initDownloadPage() {
   }
   if (els.downloadClearCandidatesBtn) {
     els.downloadClearCandidatesBtn.addEventListener('click', clearCandidates);
+  }
+  // v0069：导入列表页（弹窗在 openCatalogImportModal 里现建，控件不进 els 表）
+  var catalogBtn = byId('downloadCatalogBtn');
+  if (catalogBtn) {
+    catalogBtn.addEventListener('click', openCatalogImportModal);
   }
   // v0053：批量操作 / 书签脚本
   if (els.downloadPauseAllBtn) {

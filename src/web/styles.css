@@ -2657,3 +2657,14 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 @media (max-width: 900px) {
   .merge-lists { grid-template-columns: 1fr; }
 }
+
+/* v0069：导入列表页弹窗（下载页） */
+.catalog-table-wrap {
+  max-height: 340px;
+  overflow-y: auto;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.catalog-row-unresolved td { color: var(--muted); background: #fafbfd; }
+.catalog-pager { display: flex; align-items: center; gap: 8px; margin-top: 8px; }

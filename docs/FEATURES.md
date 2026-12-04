@@ -1,6 +1,6 @@
 # 功能总览（按功能 / 关键词检索）
 
-> 基线版本 **1.1.0-0069**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
+> 基线版本 **1.1.0-0070**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
 > 只看安装与使用：[README](../README.md)；看历史版本：[CHANGELOG](CHANGELOG.md)；看接口细节：各 `*_CONTRACT.md`。
 
 ## 0. 关键词速查表
@@ -24,6 +24,7 @@
 | 下载（直链 / m3u8 / DASH） | 下载 / download / HLS / m3u8 / DASH / mpd / AES-128 / 合并 MP4 | [§5](#5-下载中心) · [DOWNLOAD_CONTRACT](DOWNLOAD_CONTRACT.md) |
 | 网页解析 / cURL | 解析 / parse / 播放网页 / cURL / 防盗链 / referer / cookie | [§5.4](#54-播放网页解析与登录态) |
 | 订阅下载 | 订阅 / RSS / Atom / 自动下载 / seen | [§5.5](#55-订阅下载) |
+| 列表页批量导入 / 组级串行 | 列表页 / 导入 / 分类页 / list / 苹果CMS / serial / 一次一个 | [§5.7](#57-列表页批量导入与组级串行) · [DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md) |
 | 下载去重 / 自动重试 | 去重跳过 / skip existing / 自动重试 / 退避 / backoff / Retry-After | [§5.6](#56-下载去重与失败重试) |
 | 格式转换 | 转换 / convert / 换容器 / remux / 重编码 / transcode / VAAPI / 硬件编码 | [§6](#6-格式转换) · [CONVERT_CONTRACT](CONVERT_CONTRACT.md) |
 | 音视频合成 | 合成 / merge / 拼接 / concat / 混流 / mux | [§7](#7-音视频合成) · [AV_MERGE_CONTRACT](AV_MERGE_CONTRACT.md) |
@@ -179,6 +180,16 @@
 - 清空已完成：下载页「下载任务」工具栏点「清空已完成」→ 二次确认后删除已完成任务记录（不删除已下载文件）；「清空失败/取消」同理清失败与已取消任务；接口 `POST /api/downloads/bulk` + `{"action":"clear_finished","scope":"done"}`，范围另支持 `failed/cancelled/failed_cancelled/finished`。
 - 设置：`download_auto_retry`、`download_auto_retry_max`、`download_auto_retry_base_sec`、`download_auto_retry_factor`、`download_auto_retry_cap_sec`。
 - 文档：[DOWNLOAD_CONTRACT §15.1–15.2](DOWNLOAD_CONTRACT.md)、[§18](DOWNLOAD_CONTRACT.md)。
+
+### 5.7 列表页批量导入与组级串行
+
+**关键词**：列表页、导入、分类页、list、苹果CMS、MacCMS、批量导入、组级串行、serial、一次一个、串行下载。
+
+- `POST /api/downloads/catalog`（`{url, max_pages≤50, max_items≤200, resolve}`）：解析苹果CMS / MacCMS 形态列表页的条目（标题 / 封面 / 详情 / 播放页），`resolve=true` 时逐条打开播放页取出 m3u8 或直链。停止原因：`empty_page` / `duplicate_page` / `no_next_page` / `max_items` / `max_pages` / `fetch_failed`；**翻页只认「本页 0 条目」「本页全是重复」**，不信分页导航页码。
+- 界面：下载页 →「导入列表页」→ 填地址、页数、条数（**默认 1 页 20 条**）→ 表格勾选（未取到地址的行置灰）→「加入下载」，组名默认用列表页分类名。
+- **组级串行**：创建组时 `serial=true`（界面默认勾上）→ 本组**一次只下载一个**；全局并发数 `download_concurrency` 不变，其它组照常并发。队列任务行显示「串行」徽标（`group.serial`）；已存在的组用 `POST /api/downloads/groups/{id}/serial` 切换（界面暂未接），下一个调度周期（≤0.3s）生效，不打断正在跑的任务。
+- 边界：只支持 `.html` + `-N` 翻页；服务端直出 HTML 才行，JS 渲染 / 人机验证站点改用 §5.4「解析网页」粘贴源码或 cURL。
+- 文档：[DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md)。
 
 ---
 
