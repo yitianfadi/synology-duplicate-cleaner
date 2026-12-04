@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-04T13:37:55+0800",
+  "generated_at": "2026-12-04T21:02:45+0800",
   "summary": {
-    "PASS": 265,
+    "PASS": 267,
     "FAIL": 1,
     "UNVERIFIED": 0
   },
@@ -28,7 +28,7 @@
       "id": "BE-FILE-COUNT",
       "name": "后端 Python 文件数",
       "status": "INFO",
-      "detail": "94"
+      "detail": "97"
     },
     {
       "id": "BE-SRC-HYGIENE",
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 952 tests in 226.233s"
+      "detail": "Ran 1017 tests in 235.979s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1333,6 +1333,18 @@
       "detail": ""
     },
     {
+      "id": "BE-NO-SITE-LITERAL",
+      "name": "后端产品代码不含具体网址与站点专有词（换站点不用改代码）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "FE-NO-SITE-LITERAL",
+      "name": "前端代码不含具体网址与站点专有词（示例统一用 example.com）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
       "id": "SPK-INFO-REQ",
       "name": "SPK/INFO 包含必需字段",
       "status": "PASS",
@@ -1496,7 +1508,7 @@
     },
     {
       "id": "SPK-DIST",
-      "name": "构建产物存在（DuplicateCleaner-1.1.0-0070.spk）",
+      "name": "构建产物存在（DuplicateCleaner-1.1.0-0071.spk）",
       "status": "PASS",
       "detail": ""
     },
@@ -1508,7 +1520,7 @@
     },
     {
       "id": "SPK-VERSION",
-      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0070）一致",
+      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0071）一致",
       "status": "PASS",
       "detail": ""
     },
