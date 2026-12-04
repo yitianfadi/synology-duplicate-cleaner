@@ -1497,6 +1497,10 @@ def check_frontend():
         # v0070 列表页批量导入（组级串行开关 /api/downloads/groups/{id}/serial
         # 目前只有接口、界面未接，故不进这张「前端已覆盖」清单）
         ("/api/downloads/catalog", "列表页导入"),
+        # v0071 整站后台采集：列表/新建 与 单任务控制（详情 / 条目 / 取消 / 导入）
+        # 两条标记分别对应 JS 里的两种写法（无斜杠的集合地址、带斜杠的任务地址）
+        ("/api/downloads/crawls", "整站后台采集"),
+        ("/api/downloads/crawls/", "采集任务控制"),
         # v0053 下载增强
         ("/api/downloads/bulk", "下载批量操作"),
         ("/api/downloads/export", "下载任务导出"),
@@ -2335,6 +2339,68 @@ def parse_info(text):
     return values
 
 
+# 产品代码里不该出现具体站点信息：这类站点的入口域名一直在变，网址写死一条、
+# 或者把某个站点的路径形态（vodtype / voddetail / vodplay 这种目录名）写死，
+# 换一家就得改代码。白名单只留两类：真正要调的第三方服务端点（OpenAI 兼容接口、
+# Telegram Bot API），以及标准命名空间和 example.com / 内网地址这类中性占位。
+SITE_URL_ALLOW_HOSTS = (
+    u"www.w3.org",
+    u"schemas.openxmlformats.org",
+    u"api.openai.com",
+    u"api.telegram.org",
+    u"example.com",
+    u"192.168.1.10",
+    u"127.0.0.1",
+)
+SITE_BANNED_TOKENS = (u"vodtype", u"voddetail", u"vodplay", u"1pondo")
+_SITE_URL_RE = re.compile(r"https?://[^\s\"'<>()，。；、]*", re.IGNORECASE)
+_SITE_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*$")
+
+
+def _site_literal_offenders(root, suffixes):
+    """扫出目录里出现的具体网址与站点专有词，返回「相对路径:行号 词」列表。
+
+    只写协议头的字面量（`"https://"` 这种前缀判断）、以及 host 不是正常域名/
+    IP 的（例如占位用的 `https://…`）都不算违规。
+    """
+    offenders = []
+    for path in walk_files(root, suffixes):
+        rel = os.path.relpath(path, REPO).replace(os.sep, "/")
+        try:
+            text = read(path)
+        except (OSError, UnicodeError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for match in _SITE_URL_RE.finditer(line):
+                value = match.group(0)
+                rest = value[value.find("//") + 2:]
+                host = re.split(r"[/:?#]", rest, 1)[0].lower()
+                if not host or not _SITE_HOST_RE.match(host):
+                    continue
+                if host in SITE_URL_ALLOW_HOSTS:
+                    continue
+                offenders.append("%s:%d %s" % (rel, number, value))
+            lowered = line.lower()
+            for token in SITE_BANNED_TOKENS:
+                if token in lowered:
+                    offenders.append("%s:%d %s" % (rel, number, token))
+    return offenders
+
+
+def check_site_literals():
+    """产品代码（后端包 + 前端资源）不得出现具体站点信息。"""
+    backend = _site_literal_offenders(
+        os.path.join(REPO, "src", "backend", "dupcleaner"), {".py"})
+    check("BE-NO-SITE-LITERAL",
+          "后端产品代码不含具体网址与站点专有词（换站点不用改代码）",
+          not backend, "offenders=%s" % backend[:8])
+    web = _site_literal_offenders(
+        os.path.join(REPO, "src", "web"), {".js", ".html", ".css", ".svg"})
+    check("FE-NO-SITE-LITERAL",
+          "前端代码不含具体网址与站点专有词（示例统一用 example.com）",
+          not web, "offenders=%s" % web[:8])
+
+
 def check_spk_source():
     spk = os.path.join(REPO, "spk")
     info_path = os.path.join(spk, "INFO")
@@ -2815,6 +2881,7 @@ def main():
     check_backend()
     check_settings_keys()
     check_frontend()
+    check_site_literals()
     scripts = check_spk_source()
     shell_syntax_check([os.path.join(REPO, "spk", "scripts", name)
                         for name in scripts], "SPK-SH-SYNTAX-SRC")

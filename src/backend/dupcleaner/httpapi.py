@@ -350,6 +350,24 @@ class Api(object):
             # v0070：列表页批量导入（苹果CMS/MacCMS 列表页 → 条目 + 播放地址）
             ("POST", re.compile(r"^/api/downloads/catalog$"),
              self._download_catalog, False),
+            # v0071：整站后台采集（一个地址 → 入口壳 → 全部分类 → 每类全部页）。
+            # 同样必须排在 /api/downloads/{job_id} 通用路由之前，否则 crawls 会被当成任务 ID。
+            ("POST", re.compile(r"^/api/downloads/crawls$"),
+             self._crawl_create, False),
+            ("GET", re.compile(r"^/api/downloads/crawls$"),
+             self._crawl_list, False),
+            ("GET", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)/items$"),
+             self._crawl_items, False),
+            ("GET", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)$"),
+             self._crawl_detail, False),
+            ("POST", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)/cancel$"),
+             self._crawl_cancel, False),
+            ("POST", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)/import$"),
+             self._crawl_import, False),
             ("GET", re.compile(r"^/api/downloads/queue$"),
              self._download_queue, False),
             # v0053：批量操作 / 任务导出（必须排在 {job_id} 通用路由之前）
@@ -789,6 +807,48 @@ class Api(object):
         service = self._require_download_admin(session)
         body = _json_body(request)
         return json_response(service.parse_catalog(session.user, body))
+
+    # v0071：整站后台采集（crawls.CatalogCrawlService）
+    def _crawl_service(self):
+        service = getattr(self.services, "crawls", None)
+        if service is None:
+            raise ApiError("DOWNLOAD_DISABLED", u"整站采集不可用")
+        return service
+
+    def _crawl_create(self, request, session, params):
+        self._require_download_admin(session)
+        body = _json_body(request)
+        return json_response(self._crawl_service().create(session.user, body),
+                             status=202)
+
+    def _crawl_list(self, request, session, params):
+        self._require_download_admin(session)
+        return json_response(self._crawl_service().list(session.user))
+
+    def _crawl_items(self, request, session, params):
+        self._require_download_admin(session)
+        # 分页读已入库的条目：?page=&page_size=（上限 100），可选 &category_key= 只看一个分类
+        return json_response(self._crawl_service().items(
+            session.user, params["job_id"],
+            page=_query_int(request, "page", 1),
+            page_size=_query_int(request, "page_size", 50),
+            category_key=request.query_last("category_key") or None))
+
+    def _crawl_detail(self, request, session, params):
+        self._require_download_admin(session)
+        return json_response(self._crawl_service().detail(
+            session.user, params["job_id"]))
+
+    def _crawl_cancel(self, request, session, params):
+        self._require_download_admin(session)
+        return json_response(self._crawl_service().cancel(
+            session.user, params["job_id"]))
+
+    def _crawl_import(self, request, session, params):
+        self._require_download_admin(session)
+        body = _json_body(request)
+        return json_response(self._crawl_service().import_groups(
+            session.user, params["job_id"], body))
 
     def _download_subs_service(self):
         service = getattr(self.services, "download_subs", None)

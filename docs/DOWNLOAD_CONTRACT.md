@@ -94,7 +94,7 @@
 - 本地化文件名固定：`seg_%06d<ext>`、`init_%04d<ext>`、`key_%04d.bin`，重写后的 `local.m3u8` 只引用本地文件名（含 `IV=`），交给 FFmpeg 解密与封装；
 - 媒体后缀白名单：`.ts/.m4s/.mp4/.m4v/.m4a/.aac/.cmfv/.cmfa/.mp3/.ac3/.ec3`，其余按 `.ts`。
 
-## 5. 数据模型（引入时 schema v9；当前全局 schema v11）
+## 5. 数据模型（引入时 schema v9；当前全局 schema v12）
 
 ```sql
 download_jobs(job_id PK, group_id, status, payload_json, created_epoch, updated_epoch)
@@ -503,3 +503,129 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 `src/backend/tests/test_v0070_catalog_import.py`（18 例，全程离线：`http.server` 假站点 + 假 FFmpeg）：条目提取（数字字符实体标题、`data-src` 封面、锚点属性顺序不固定、保持页面顺序、重复 `item_id` 去重、垃圾输入不抛）、`next_page_url`（`71→71-2→71-3`、查询串保留、判不出回空）、`extract_category`、`resolve_media`（转义 JSON 的 m3u8、无媒体页）；服务级 `parse_catalog`：三页假站在第 3 页 0 条目 → `pages_scanned=3` / `stopped_by=empty_page` / `has_more=false`、`max_items` 截断、`max_pages` 停止、重复页停止、推不出下一页停止、第 1 页 500 报错并重试 3 次、第 2 页 500 保留已有条目、参数越界 400、逐条解析（一条无媒体 → `media_url=""` + 中文 `error`，整体仍 `ok`）；串行：串行组两条任务在全局并发 2 下**观测到的同时运行峰值 = 1**、非串行组峰值 = 2、`set_group_serial` 开关往返与组不存在 404、重启后冷缓存照样串行。
 
 > 环境说明：这批下载用例原先在 Linux 上大面积红（`OUTPUT_DIR_INVALID 禁止访问系统目录: /tmp/dc-dl-*`、字幕/扫描/共享套件的 `/tmp/dc-test-*`）——临时目录正好落在 `config.POSIX_BLOCKED_PREFIXES` 黑名单里，开发机是 Windows 时命中不到，所以从来没人发现。现在 `tests/helpers.py` 的 `relax_posix_blocked_prefixes()` 只在用例存活期间放宽「临时目录所在的那一个顶层前缀」，`cleanup()` 立刻还原：产品侧黑名单规则与共享文件夹归属检查照旧生效（用例日志里仍能看到 `下载目录必须位于共享文件夹内` 正常报错），Linux 上 952 例全绿。
+
+## 20. 整站后台采集（v0071）
+
+§19 的列表页导入是**同步**的：浏览器要等后端把所有页跑完才返回，而且一次最多 50 页 / 200 条。本节把它升级成**后台采集任务**——用户给一个地址（可以是站点根地址），程序在后台把「这一站的所有分类 → 每个分类的全部分页 → 每页的全部条目」采回来并顺手逐条取真实播放地址，窗口可以关掉，进度可查、可取消、重启自动续。采集**不会自动开始下载**，采完在界面上按分类点「导入为下载组」（组内串行沿用 §19.6）。
+
+编排与落库在 `src/backend/dupcleaner/crawls.py`（`CatalogCrawlService`，照 §13 那套任务结构：入队 → 派发线程 → 工作线程 → `snapshot()`），解析仍全是 `catalog.py` 里的**纯函数**（不联网、任何输入不抛异常）。
+
+### 20.1 输入
+
+`POST /api/downloads/crawls`（仅管理员，写操作要 `X-CSRF-Token`，**只建采集任务、不建下载任务**）：
+
+| 字段 | 默认 | 约束 |
+|---|---|---|
+| `url` | — | 必填。可以是站点根地址、分类页、详情/播放页——由 `classify_page` 判形态（见 §20.2）；SSRF 规则同 §19.1 |
+| `scope` | `site` | `site` = 整站全部分类；`category` = 只采这一个分类 |
+| `categories` | `null` | 只采指定分类（`page_key` 列表，来自分类枚举结果）；`null` = 全都要 |
+| `resolve` | `true` | 逐条打开播放页取真实媒体地址（慢，全站约两万次请求）；`false` 只到条目层 |
+| `max_pages` | `null` | `null` = **不限**。口径是**每个分类**（界面文案「页数上限（每个分类）」与此一致）：撞上限只收住当前这一类，整站继续跑剩下的分类；只受 §20.4 的每分类安全阈值约束 |
+| `max_items` | `null` | `null` = **不限**。口径是**整个任务的总条数**（不是每分类）：撞上限就结束整个任务 |
+
+抓取参数取**设置快照**里的 `download_user_agent / referer / cookie / proxy / timeout_sec`；页与页之间随机等 1.5 – 3 秒（`CRAWL_PAGE_DELAY_MIN_SEC` / `CRAWL_PAGE_DELAY_MAX_SEC`），失败按指数退避重试。
+
+**逐条 0.4 – 1 秒的节流只在 `resolve=true` 时生效**——那是「每条都要发请求取地址」才需要的礼貌间距；`resolve=false` 一页只发一个请求，逐条空等纯属浪费（真站实测：整站 42 类 840 条列表模式，改前 12.4 分钟、其中约 9 分钟在没发任何请求的情况下空等，改后约 3.5 分钟）。
+
+### 20.1.1 接口清单（前端照此接，字段名不得漂）
+
+全部仅管理员，写操作要 `X-CSRF-Token`；路由注册在通配的 `/api/downloads/{action}` **之前**（同 §19 的 `/api/downloads/catalog` 手法）。
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| `POST` | `/api/downloads/crawls` | §20.1 的 payload；**留空的上限不进 body**（`max_pages` / `max_items` 缺省即不限） | `{"job": 任务快照}`（界面读 `res.job` 直接把新任务插进列表） |
+| `GET` | `/api/downloads/crawls` | `?status=active\|all`（可选） | `{"jobs": [任务快照]}`，按创建时间倒序 |
+| `GET` | `/api/downloads/crawls/{job_id}` | — | `{"job": {"job_id","status","payload","progress","created_epoch","updated_epoch"}}`（界面只用列表端点，这条留着排障） |
+| `GET` | `/api/downloads/crawls/{job_id}/items` | `?page=1&page_size=20`（`page_size` 上限 100）、可选 `&category_key=` | `{"items": [条目], "total": N, "page": N, "page_size": N}`——**界面靠 `total` 翻页并从已加载条目聚合分类** |
+| `POST` | `/api/downloads/crawls/{job_id}/cancel` | — | `{"job": 任务快照}`（`status` 转 `cancelling` / `cancelled`），已采条目保留 |
+| `POST` | `/api/downloads/crawls/{job_id}/import` | `{"category_keys": ["…"] \| null, "group_prefix": "", "serial": true}` | `{"groups": [{"group_id","group_title","url_count"}], "skipped": [{"category_name","reason"}]}`（界面按这两键统计「导入 N 组 / 共 X 条 / 跳过 M 类」） |
+
+条目行字段：`{"seq","category_key","category_name","page_no","item_id","title","detail_url","play_url","media_url","media_kind","error","discovered_epoch"}`。界面按 `media_url` 是否有值决定该行能不能导入下载，`error` 只做 `title` 提示。任务快照里的 `progress` 键见 §20.6，**缺字段前端按 null 兜底**，所以后端新增原因码时不会把界面打挂（未识别的 `stopped_by` 显示成「已停止采集」）。
+
+**没有删除采集任务的端点**（界面也就没有删除按钮）；`done` / `failed` / `cancelled` 任务连同已采条目留在库里当历史。
+
+### 20.2 入口页与域名基准（实测）
+
+用户手上的地址往往只是站入口，实测形态如下（这就是为什么必须先判形态再解析）：
+
+- 根地址回的是一个 ~1.5 KB 的**入口壳**：整页没有任何分类链接，真入口只写在**内联 JavaScript** 的字符串数组里，随机挑一条 `window.location.href` 跳转；页面上另有同名按钮。
+- 入口路径是**中文**，请求前必须 percent-encode（不编码 urllib 直接 `UnicodeEncodeError`）——`crawls.py` 里统一走一个 encode 帮助函数。
+- 三个入口都在**同一 host** 落地（不发生跨域跳转），落地页才是带导航的正常页面。
+- 同一个页面布满**广告外链**，域名各不相同（停放域名）。**凡与当前页不同 host 的链接一律跳过**，累计进 `skipped_external` 供界面显示；host 比对忽略大小写与默认端口，`www.` 前缀与子域都算外部。
+
+`catalog.classify_page(page_html, page_url)` 的判定顺序：有条目 → `list`；无条目但有分类链接 → `list`（空列表页）；无条目但有入口跳转候选 → `entrance`（逐个试候选，直到出现条目或导航）；能解析出播放器配置 → `play`；什么都解析不出 → `empty`。域名基准在**首次落地**时锁定，此后所有候选地址都按它过滤。
+
+### 20.3 分类枚举
+
+`catalog.extract_categories(page_html, page_url)` 从导航里取全部分类，返回 `[{"url", "name", "page_key"}]`：
+
+1. 只取同域链接；**锚文本是纯数字的跳过**（那是分页条），href 带分页后缀的也跳过；
+2. 分类页目录与条目页目录都**从当前页自己的链接结构里学**——产品代码里不写死任何站点路径词；
+3. 名称取锚文本并清洗（剥掉「第N页」「最新/经典/推荐」这类 SEO 噪声，沿用 §19 的 `_category_from_seo`）；
+4. 按 `page_key` 去重、保持出现顺序（实测一个入口页能枚举出 42 个分类）。`page_key` = `host` + 去掉 `-N` 页码后缀的路径（**保留 `.html`**，`.../71-2.html` 与 `.../71.html` 归到同一个键）+ 查询串；采集层自己造键（`scope=category`、整站只有一页可用时）必须与解析层**同一口径**，否则同一分类会被拆成两个键、去重与续跑都失效。
+5. `name` 可能是空字符串（锚文本没名字时）——**不许因为没名字就丢掉这个分类**，界面拿 `page_key` 兜底显示。
+
+产品代码里**不得出现具体网址与站点专有词**（入口域名一直在变，写死就换站即坏）。这条由静态体检兜住：`BE-NO-SITE-LITERAL` 扫后端包、`FE-NO-SITE-LITERAL` 扫前端资源，白名单只放真正要调的第三方端点（OpenAI 兼容接口、Telegram Bot API）、标准命名空间与 `example.com` / 内网示例这类中性占位；真站网址只允许出现在 `tests/` 与文档的实测记录里。
+
+### 20.4 全分页与全部条目
+
+默认**不限页数、不限条数**：一直翻到 §19.3 的停止条件为止（只认「本页 0 条目 / 本页一条新 `item_id` 都没有（`no_new_items`）/ 推不出下一页地址」，**不信导航里的页码**——实测一个分类实际有 **21 页 409 条**（第 21 页只有 9 条），而页面上的分页导航只标到第 5 页，信它反而少拿四分之三）。分页形态除 `.../71-2.html` 这类文件名页号外，还支持 `?page=N`。
+
+**末页之后不是干净的空白页**（实测）：第 22 / 23 / 24 页照样回 HTTP 200，页面上稳定挂着同一批三五条链接（友链 / 公告那类，非条目目录），锚文本全是空的。所以解析层要求「无容器启发式认条目时，该目录至少要有一条链接在页面自带真标题」（见 §19.2），这类残页才回到 0 条目、`empty_page` 干净收尾；即使某个站点形态让残页留下了条目，第二道 `no_new_items`（整页 `item_id` 全部重复）也会立刻收掉这一类，不会一路空翻。`items_found` **只在真插入时 +1**，重复条目不推高计数，所以也不会白白耗尽 `max_items`。
+
+防死循环靠安全阈值，两个上限**口径不同**（真站联调时这里踩过一次，必须写死）：
+
+| 上限 | 口径 | 撞上限之后 |
+|---|---|---|
+| `CRAWL_SAFETY_MAX_PAGES`（300 页） | **每个分类** | 只收住这一类，任务继续跑下一类；`stopped_by=safety_cap` |
+| 用户 `max_pages` | **每个分类**（同上，用户给的优先） | 只收住这一类，任务继续跑下一类；整站跑完后 `stopped_by=max_pages` |
+| `CRAWL_SAFETY_MAX_ITEMS`（30000 条）、`CRAWL_SAFETY_MAX_CATEGORIES`（200 类） | **整个任务** | 结束整个任务，`stopped_by=safety_cap` |
+| 用户 `max_items` | **整个任务**的总条数（优先于上面的 30000） | 结束整个任务，`stopped_by=max_items` |
+
+页数按分类收、条数按任务收，是因为界面上的字段就叫「页数上限（每个分类）」：真站实测填 `max_pages=1` 时若按任务收，整站 42 个分类只采到第 1 个（20 条）就报「页数用完」，与用户意图相反。用例 `test_max_pages_is_per_category` 钉住这一点。
+
+### 20.5 逐条取真实播放地址
+
+`resolve=true` 时对每条：详情页 → `catalog.play_url_candidates(detail_html, detail_url)` 取**播放页候选**（按可信度排序，同 id 带「集-话」后缀的排前，跨域的剔除；候选形态同样从页面链接里学，不写死路径模板）→ 逐个抓、喂给 `catalog.resolve_media`，第一个解析出 `hls|dash|file` 的胜出。`resolve_media` 的返回**只有三个键**：`{"kind", "media_url", "title"}`（没有 `url` 键、也没有 `error` 键——解不出就是 `media_url` 为空）。取不到的条目只记 `error`（中文）并计入 `items_failed`，**不算任务失败**。
+
+**媒体地址通常不在站点域**（实测：站点在入口域名，m3u8 在 `jpxm3u8.com` 这类 CDN 上）。所以 §20.2 的同域过滤**只管要跟随的页面链接**（入口候选、分类、分页、详情、播放候选），**绝不过滤解析出来的 `media_url`**——否则整站一条都剩不下。导入下载时这个跨域地址原样交给 `DownloadService`，防盗链靠设置里的 `download_referer` / `download_cookie`。
+
+### 20.6 任务状态与进度
+
+`crawl_jobs(job_id, status, payload_json, progress_json, created_epoch, updated_epoch)`、`crawl_items(job_id, seq, category_key, category_name, page_no, item_id, title, detail_url, play_url, media_url, media_kind, error, discovered_epoch)`（schema **v12**，主键 `(job_id, seq)`，按 `job_id+category_key` 建索引）。条目**逐条写库**，内存只留 `category_key + item_id` 去重集合；界面分页读库，42 类上万条也不占内存。
+
+| 状态 | 含义 |
+|---|---|
+| `queued` | 已入队（**同一时刻只跑一个采集任务**，一次只发一个 HTTP 请求，与 §19.6 的组内串行同一个思路） |
+| `running` | 采集中，`progress` 每完成一页/每采完一类就更新 |
+| `done` | 全部分类采完（或触发安全阈值） |
+| `cancelled` | 用户取消，在下一个检查点停下，**已采条目保留** |
+| `failed` | 首个页面就抓不下来、一点数据都没拿到 |
+
+`progress` 字段（界面直接用，不再二次加工）：`current_category`、`current_page`、`categories_total`、`categories_done`、`pages_done`、`items_found`、`items_resolved`、`items_failed`、`skipped_external`、`entrance_url`（实际落地的入口地址）、`stopped_by`、`started_epoch`、`finished_epoch`、`steps`。后端另给 `stopped_label`（`stopped_by` 的中文说法），**界面优先显示它**，这样后端新增停止原因码时前端不用跟着改；前端只在未来遇到没有标签的新原因时才退回「已停止采集」。
+
+计数字段的确切口径（别自己发挥）：`items_found` **只在真插入新条目时 +1**，重复条目不推高计数（所以不会因为残页重复而白白耗尽 `max_items`）；`items_resolved` / `items_failed` 只在 `resolve=true` 时有意义；`skipped_external` 只统计**被「要跟去的页面链接」判据实际剔除掉**的链接（入口候选、导航里的分类链接、列表页条目链接、播放页候选），页面上从没进过判据的广告 / SEO 链接不计入——真站实测这条路是 0（导航与条目链接本来就全在同域），这是真话不是漏计。
+
+进程重启后未完成任务从 `payload_json` + 已入库条目继续（去重集合从库里重建），已采部分**不重复入库**；`queued` 的重新排队。
+
+### 20.7 按分类导入下载
+
+`POST /api/downloads/crawls/{job_id}/import`，body `{"category_keys": [...] | null, "group_prefix": "", "serial": true}`：每个分类调一次既有的 `DownloadService.create`，组名 = `group_prefix` + 分类名，`serial` 默认 `true`（组内一次只下一个，全局并发数不受影响，见 §19.6）。**没有任何可用媒体地址的分类被跳过**并在 `skipped` 里说明；返回 `{"groups": [{"group_id","group_title","url_count"}], "skipped": [...]}`。
+
+采集任务 `done` 也不会自动下发——规模是硬约束：实测**单个**分类就有 409 条，按 §18 实测单条约 1.1 GiB 算就是 **~450 GiB**；一个入口页能枚举出 42 个分类，整站外推上万条、**TB 级**，而取址阶段的请求量也在万级（逐条约 2 次请求）。所以必须由人工挑分类导入。
+
+### 20.8 非目标
+
+不做 JavaScript 渲染（入口壳靠读内联脚本里的跳转候选解决，真需要渲染仍走 §14 的「粘贴源码」接口）；不同时跑多个采集任务、不做多站并发；不自动下载、不自动重试整站；不改全局 `download_concurrency`；不做跨任务共享的站点缓存。
+
+### 20.9 测试
+
+`src/backend/tests/test_v0071_catalog_parse.py`（离线，纯 HTML 片段）：入口壳三种 JS 写法 + 中文相对路径解析、`<meta refresh>`、跨域入口剔除；`same_host`（大小写、`www.` 算外部、显式端口、punycode、相对地址）；`filter_same_host`（广告外链跳过且 `skipped` 计数、去重）；`extract_categories`（42 类规模、数字锚与分页链接不当分类、条目目录排除）；`play_url_candidates`（同 id 带 `-1-1` 排第一、跨域剔除、无候选回空）；去掉站点专有词后仍能认出无容器的条目。
+
+`src/backend/tests/test_v0071_crawl_jobs.py`（离线：`http.server` 假站 + 中文路径路由）：任务生命周期与 `progress` 计数、入口壳 → 落地 → 42 类 → 每类多页全入库、`max_pages=null` 不受 50 页限制、同域过滤计数、永远有下一页的假站触发 `safety_cap`、取消保留数据、换 service 实例（同库）重启续跑不重复入库、按分类成组导入（组名=分类名、`serial=true`、无地址分类跳过、**采集完不自动下发**）、中文入口路径必须 percent-encode 才命中。
+
+> 真站验收（P5，验收脚本在仓库根 `_probe/`——未入库、本地留存，地址可用环境变量 `DC_PROBE_ROOT` 覆盖）：
+>
+> - **① 取址 + 导入成组**：单分类 `resolve=true, max_items=8` → 1 页 8 条，**8/8 解出真实 HLS 地址**（地址在另一个 CDN 域，41 秒跑完，全程没调用下载服务）；导入成 **1 个下载组**（`serial=true`、`url_count=8`），建出来的 8 个任务随即取消，没白下 8 个 1 GiB 的片。该分类全量另测得 **21 页 / 409 条**，第 22 页起是「HTTP 200 + 只有 3 条空锚文本」的残页，按 §20.4 判空收尾。
+> - **② 整站枚举**：`scope=site, max_pages=1, resolve=false` → **42 个分类一个不落全部走完**（42 页 / 840 条，**171 秒**），`stopped_by=max_pages`、`stopped_label=页数用完`；`skipped_external=0` 是真话（见 §20.6 计数口径）。实测**有 2 个分类同名不同号**：分类必须按 `category_key` 聚合与导入，界面同名时带上 key 尾段区分。
+> - **③ 磁盘现实**：单条约 1.08 GiB，单分类 409 条 ≈ 450 GB，全站上万条 ≈ 18 TB，而 NAS 根分区只剩 1.1 TB —— 这就是「采集」与「下载」必须解耦、采完再按分类挑着导入的原因（§20.7）。

@@ -7,9 +7,9 @@ import os
 import re
 
 APP_NAME = "DuplicateCleaner"
-APP_VERSION = "1.1.0-0070"
+APP_VERSION = "1.1.0-0071"
 DISPLAY_NAME = "重复文件清理与字幕"
-SPK_VERSION = "1.1.0-0070"
+SPK_VERSION = "1.1.0-0071"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -674,6 +674,39 @@ AVMERGE_MP4_VIDEO_CODECS = ("h264", "hevc", "av1", "mpeg4")
 AVMERGE_MP4_AUDIO_CODECS = ("aac", "mp3", "ac3", "eac3", "alac")
 AVMERGE_VIDEO_ENCODERS = {"h264": "libx264", "hevc": "libx265"}
 AVMERGE_DEFAULT_VIDEO_ENCODER = "libx264"
+
+# --- v0071 整站后台采集（crawls.CatalogCrawlService）-----------------------
+# 默认不限页数、不限条数，只留防死循环的安全阈值：触发即停止并在进度里记
+# stopped_by="safety_cap"。实测每分类 11 页以上、全站约 9000 条，阈值必须远高于
+# v0070 同步解析的 50 页 / 200 条上限。
+CRAWL_SAFETY_MAX_PAGES = 300              # 单个分类最多翻多少页
+CRAWL_SAFETY_MAX_ITEMS = 30000            # 单个任务最多采多少条
+CRAWL_SAFETY_MAX_CATEGORIES = 200         # 单个任务最多跟多少个分类
+# 页与页之间的随机抖动间隔（秒）：整站串行、一次只发一个请求。
+CRAWL_PAGE_DELAY_MIN_SEC = 1.5
+CRAWL_PAGE_DELAY_MAX_SEC = 3.0
+# 逐条取真实媒体地址（详情页 -> 播放页）的间隔，比翻页更密。
+CRAWL_ITEM_DELAY_MIN_SEC = 0.4
+CRAWL_ITEM_DELAY_MAX_SEC = 1.0
+# 页面抓取尝试次数与退避基数（第 n 次失败后 sleep CRAWL_RETRY_BASE_SEC * n）。
+CRAWL_PAGE_ATTEMPTS = 3
+CRAWL_PLAY_ATTEMPTS = 2
+CRAWL_RETRY_BASE_SEC = 1.5
+# 入口壳 -> 真入口最多跳几层（根地址是个 1.5KB 的壳，真入口在内联 JS 数组里）。
+CRAWL_ENTRANCE_MAX_HOPS = 3
+CRAWL_RESOLVE_DEFAULT = True              # 默认逐条取真实媒体地址
+CRAWL_SCOPE_DEFAULT = "site"
+CRAWL_SCOPES = ("site", "category")
+CRAWL_JOB_LIMIT_DEFAULT = 50
+CRAWL_PROGRESS_FLUSH_SEC = 1.0
+CRAWL_ITEMS_PAGE_SIZE_DEFAULT = 50
+CRAWL_ITEMS_PAGE_SIZE_MAX = 100
+CRAWL_MAX_URL_LEN = 2048
+# 中/非 ASCII 路径必须 percent-encode 后才能交给 urllib 请求（不编码会抛
+# UnicodeEncodeError）：见 crawls._encode_url 的 quote(path, safe=CRAWL_URL_QUOTE_SAFE)。
+CRAWL_URL_QUOTE_SAFE = "/-_~.@"
+CRAWL_GROUP_PREFIX_MAX = 60
+CRAWL_IMPORT_MAX_CATEGORIES = 200
 
 # 系统 / 隐藏目录名：任何一层路径出现都必须拒绝（回收站目标除外）。
 SYSTEM_DIR_NAMES = frozenset([

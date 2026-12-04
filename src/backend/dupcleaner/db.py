@@ -40,7 +40,7 @@ DB_FILENAME = "dupcleaner.sqlite3"
 # （docs/DOWNLOAD_CONTRACT.md §5）。
 # v10（v0056 格式转换）：新增 convert_jobs（docs/CONVERT_CONTRACT.md §5）。
 # v11（v0059 音视频合成）：新增 avmerge_jobs（docs/AV_MERGE_CONTRACT.md §5）。
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 FTS_TABLE = "scan_files_fts"
 FTS_TRIGGER_NAMES = (
     "scan_files_fts_ai",
@@ -335,6 +335,47 @@ _SCHEMA_STATEMENTS = (
     CREATE INDEX IF NOT EXISTS idx_avmerge_jobs_status
         ON avmerge_jobs(status, created_epoch)
     """,
+    # --- v12（v0071 整站后台采集）：采集任务 meta + 逐条落库的条目 ---
+    """
+    CREATE TABLE IF NOT EXISTS crawl_jobs (
+        job_id TEXT PRIMARY KEY,
+        status TEXT,
+        payload_json TEXT NOT NULL,
+        progress_json TEXT NOT NULL,
+        created_epoch REAL NOT NULL,
+        updated_epoch REAL NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_jobs_created
+        ON crawl_jobs(created_epoch)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS crawl_items (
+        job_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        category_key TEXT NOT NULL,
+        category_name TEXT,
+        page_no INTEGER,
+        item_id TEXT,
+        title TEXT,
+        detail_url TEXT,
+        play_url TEXT,
+        media_url TEXT,
+        media_kind TEXT,
+        error TEXT,
+        discovered_epoch REAL NOT NULL,
+        PRIMARY KEY(job_id, seq)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_items_category
+        ON crawl_items(job_id, category_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_items_seq
+        ON crawl_items(job_id, seq)
+    """,
 )
 
 # v4：plan C 字幕 ASR 分片缓存表（v3 升级时只建表；chunk 行由任务运行时写入）。
@@ -515,6 +556,52 @@ _V11_MIGRATION_STATEMENTS = (
     """
     CREATE INDEX IF NOT EXISTS idx_avmerge_jobs_status
         ON avmerge_jobs(status, created_epoch)
+    """,
+)
+
+# v12（v0071 整站后台采集）：crawl_jobs（任务 meta）+ crawl_items（逐条落库的条目）。
+# 条目逐条 INSERT、seq 递增；内存里只留去重用的 seen 集合，重启后从库里重建，绝不重复入库。
+_V12_MIGRATION_STATEMENTS = (
+    # --- v12（v0071 整站后台采集）：采集任务 meta + 逐条落库的条目 ---
+    """
+    CREATE TABLE IF NOT EXISTS crawl_jobs (
+        job_id TEXT PRIMARY KEY,
+        status TEXT,
+        payload_json TEXT NOT NULL,
+        progress_json TEXT NOT NULL,
+        created_epoch REAL NOT NULL,
+        updated_epoch REAL NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_jobs_created
+        ON crawl_jobs(created_epoch)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS crawl_items (
+        job_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        category_key TEXT NOT NULL,
+        category_name TEXT,
+        page_no INTEGER,
+        item_id TEXT,
+        title TEXT,
+        detail_url TEXT,
+        play_url TEXT,
+        media_url TEXT,
+        media_kind TEXT,
+        error TEXT,
+        discovered_epoch REAL NOT NULL,
+        PRIMARY KEY(job_id, seq)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_items_category
+        ON crawl_items(job_id, category_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_crawl_items_seq
+        ON crawl_items(job_id, seq)
     """,
 )
 
@@ -885,6 +972,8 @@ class Database(object):
                 self._migrate_v10()
             elif next_version == 11:
                 self._migrate_v11()
+            elif next_version == 12:
+                self._migrate_v12()
             version = next_version
             self._conn.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) "
@@ -1019,6 +1108,14 @@ class Database(object):
         for statement in _V11_MIGRATION_STATEMENTS:
             conn.execute(statement)
         logger.info(u"SQLite schema 迁移到 v11 完成：已创建 avmerge_jobs 表")
+
+    def _migrate_v12(self):
+        """v11→v12（v0071）：只新建 crawl_jobs / crawl_items（幂等，纯新增）。"""
+        conn = self._conn
+        for statement in _V12_MIGRATION_STATEMENTS:
+            conn.execute(statement)
+        logger.info(u"SQLite schema 迁移到 v12 完成：已创建 crawl_jobs /"
+                    u" crawl_items 表")
 
     def _backfill_scan_group_columns(self):
         """按 rowid 分批回填 scan_groups 索引列与 scan_files（不整表载入）。"""

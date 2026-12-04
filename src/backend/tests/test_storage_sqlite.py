@@ -184,7 +184,8 @@ class SchemaTest(StoreTestCase):
                       "subtitle_batch_groups", "scan_file_deletions",
                       "hash_cache", "media_probe_cache",
                       "download_jobs", "download_groups",
-                      "convert_jobs", "avmerge_jobs"):
+                      "convert_jobs", "avmerge_jobs",
+                      "crawl_jobs", "crawl_items"):
             self.assertIn(table, names)
         # v5：scan_files 不再冗余保存 payload_json（group payload 才是真源）
         # v6（v0028）：新增 subtitle_batches 批次表
@@ -193,7 +194,8 @@ class SchemaTest(StoreTestCase):
         # v9（v0051）：新增 download_jobs + download_groups（下载中心）
         # v10（v0056）：新增 convert_jobs（格式转换）
         # v11（v0059）：新增 avmerge_jobs（音视频合成）
-        self.assertEqual(db_module.CURRENT_SCHEMA_VERSION, 11)
+        # v12（v0071）：新增 crawl_jobs + crawl_items（整站后台采集）
+        self.assertEqual(db_module.CURRENT_SCHEMA_VERSION, 12)
         scan_group_columns = {row[1] for row in store.db.query(
             "PRAGMA table_info(scan_groups)")}
         for column in ("new_files", "changed_files"):

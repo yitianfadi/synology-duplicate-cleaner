@@ -1,6 +1,6 @@
 # 功能总览（按功能 / 关键词检索）
 
-> 基线版本 **1.1.0-0070**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
+> 基线版本 **1.1.0-0071**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
 > 只看安装与使用：[README](../README.md)；看历史版本：[CHANGELOG](CHANGELOG.md)；看接口细节：各 `*_CONTRACT.md`。
 
 ## 0. 关键词速查表
@@ -25,6 +25,7 @@
 | 网页解析 / cURL | 解析 / parse / 播放网页 / cURL / 防盗链 / referer / cookie | [§5.4](#54-播放网页解析与登录态) |
 | 订阅下载 | 订阅 / RSS / Atom / 自动下载 / seen | [§5.5](#55-订阅下载) |
 | 列表页批量导入 / 组级串行 | 列表页 / 导入 / 分类页 / list / 苹果CMS / serial / 一次一个 | [§5.7](#57-列表页批量导入与组级串行) · [DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md) |
+| 整站后台采集 / 全部分页 | 整站 / 全站 / 后台采集 / 采集任务 / crawl / 分类枚举 / 入口页 / 全部分页 / 不限页数 / 同域 / 进度 / 取消 / 重启续跑 | [§5.8](#58-整站后台采集) · [DOWNLOAD_CONTRACT §20](DOWNLOAD_CONTRACT.md) |
 | 下载去重 / 自动重试 | 去重跳过 / skip existing / 自动重试 / 退避 / backoff / Retry-After | [§5.6](#56-下载去重与失败重试) |
 | 格式转换 | 转换 / convert / 换容器 / remux / 重编码 / transcode / VAAPI / 硬件编码 | [§6](#6-格式转换) · [CONVERT_CONTRACT](CONVERT_CONTRACT.md) |
 | 音视频合成 | 合成 / merge / 拼接 / concat / 混流 / mux | [§7](#7-音视频合成) · [AV_MERGE_CONTRACT](AV_MERGE_CONTRACT.md) |
@@ -191,6 +192,19 @@
 - 边界：只支持 `.html` + `-N` 翻页；服务端直出 HTML 才行，JS 渲染 / 人机验证站点改用 §5.4「解析网页」粘贴源码或 cURL。
 - 文档：[DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md)。
 
+### 5.8 整站后台采集
+
+**关键词**：整站采集、后台采集、采集任务、crawl、分类枚举、入口页、跳转壳、全部分页、不限页数、同域、外链跳过、进度、取消、重启续跑、按分类导入。
+
+- 与 §5.7 的区别：那是**同步**导入（浏览器等结果，最多 50 页 / 200 条）；这里是**后台任务**——提交一个地址就能走完整条链：站点入口页 → 全部分类（实测一个入口页能枚举 42 个）→ 每个分类**全部分页**（默认**不限页数、不限条数**）→ 每页**全部条目** → 可选逐条取真实播放地址。窗口可以关掉，进度可查、可取消、重启自动续。
+- 入口页实测形态：根地址只回一个 ~1.5 KB 的「跳转壳」，真入口只写在**内联 JavaScript** 的字符串数组里（路径是中文，请求前必须 percent-encode）。程序会识别这种壳并逐个试候选，落地后再从导航取分类；**判定顺序与域名基准**见 [DOWNLOAD_CONTRACT §20.2](DOWNLOAD_CONTRACT.md)。
+- **只跟同域名链接**：页面上的广告 / 停放域名外链一律跳过，累计进 `skipped_external` 显示出来；`www.` 与子域都算外部。
+- 停止条件与 §5.7 相同（只认「本页 0 条目 / 全是重复条目 / 推不出下一页」，**不信分页导航页码**）；防死循环靠安全阈值 `CRAWL_SAFETY_MAX_PAGES`（每分类 300 页）/ `CRAWL_SAFETY_MAX_ITEMS`（每任务 30000 条）/ `CRAWL_SAFETY_MAX_CATEGORIES`（200 类），触发回 `stopped_by=safety_cap`。**两个上限口径不一样，别记混**：`max_pages` 是**每个分类**（填 1 = 每个分类只翻第一页，整站还是全部类别），`max_items` 是**整个任务的总条数**（撞了就结束任务）。完整口径表见 [DOWNLOAD_CONTRACT §20.4](DOWNLOAD_CONTRACT.md)。
+- 界面：下载页 →「批量采集」→ 填地址（**不预示例地址**）、选范围（整站全部分类 / 只这一个分类）、勾「逐条获取真实播放地址」（默认勾）、页数（**每个分类**）/ 条数上限留空即不限 → 「后台采集」（提交即返回，提示可关窗口）；「采集任务」区每 2 秒刷新 `已采 x/y 个分类 · n 页 · m 条 · 已取地址 k 条`、当前分类与页、停止原因（后端给的中文标签优先）、可取消、可分页查看条目。**同名分类**（实测 42 类里有 2 个同名不同号）在导入弹窗里会带上 `category_key` 尾段区分，选择与导入一律按 `category_key`。
+- **采集不会自动下载**（整站上万条、按实测单条 ~1.1 GiB 是 TB 级磁盘）：任务完成后点「按分类导入」，每个分类成一组，组内串行（§5.7）一次只下一个，全局并发数不受影响。
+- 代码纪律：产品代码里**不出现具体网址与站点专有词**（入口域名一直在变），由静态体检 `BE-NO-SITE-LITERAL` / `FE-NO-SITE-LITERAL` 把关；站点形态（分类页目录、条目目录、播放页形态）都从页面自己的链接里推断。
+- 文档：[DOWNLOAD_CONTRACT §20](DOWNLOAD_CONTRACT.md)。
+
 ---
 
 ## 6. 格式转换
@@ -234,7 +248,7 @@
 **关键词**：SPK、DSM 7、套件、安装、升级、TLS、SQLite、schema、备份、WAL、迁移、开发模式。
 
 - 安装/构建/排错：[SPK_PACKAGING.md](SPK_PACKAGING.md)；版本历史：[CHANGELOG.md](CHANGELOG.md)。
-- 数据：SQLite schema **v11**（`<var>/dupcleaner.sqlite3`），自动迁移不支持降级；设置/审计/日志是文件；备份整个 `var/`。
+- 数据：SQLite schema **v12**（`<var>/dupcleaner.sqlite3`），自动迁移不支持降级；设置/审计/日志是文件；备份整个 `var/`。
 - 文档：[STORAGE_CONTRACT.md](STORAGE_CONTRACT.md)、[ARCHITECTURE.md](ARCHITECTURE.md)。
 - 安全：DSM 管理员登录、HttpOnly Cookie + CSRF、Origin 校验、路径白名单、SSRF 防护、密钥只写不读。见 [CONTRACT §2](CONTRACT.md) 与 [README 安全设计摘要](../README.md#安全设计摘要)。
 

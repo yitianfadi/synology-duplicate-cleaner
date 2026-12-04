@@ -2319,6 +2319,214 @@ class Store(object):
         self.db.execute("DELETE FROM avmerge_jobs WHERE job_id=?", (job_id,))
 
     # ------------------------------------------------------------------
+    # 整站后台采集（schema v12 / crawls.CatalogCrawlService）
+    # ------------------------------------------------------------------
+    # payload_json 存任务输入与步骤，progress_json 单独存进度：这样任务不在跑
+    # （甚至进程重启后）也能只读进度，不必重建整个任务对象。
+    def save_crawl_job(self, job_id, record):
+        job_id = self._check_generic_job_id(job_id)
+        if not isinstance(record, dict):
+            return False
+        try:
+            created = float(record.get("created_epoch") or time.time())
+        except (TypeError, ValueError):
+            created = time.time()
+        try:
+            updated = float(record.get("updated_epoch") or created)
+        except (TypeError, ValueError):
+            updated = created
+        payload = dict(record)
+        progress = payload.pop("progress", None)
+        payload.pop("status", None)
+        self.db.execute(
+            "INSERT OR REPLACE INTO crawl_jobs"
+            "(job_id, status, payload_json, progress_json, created_epoch,"
+            " updated_epoch) VALUES(?, ?, ?, ?, ?, ?)",
+            (job_id, record.get("status"),
+             json.dumps(payload, ensure_ascii=False),
+             json.dumps(progress if isinstance(progress, dict) else {},
+                        ensure_ascii=False),
+             created, updated))
+        return True
+
+    def _crawl_record(self, row):
+        record = self._loads(row["payload_json"], None)
+        if not isinstance(record, dict):
+            return None
+        record["job_id"] = row["job_id"]
+        record["status"] = row["status"]
+        progress = self._loads(row["progress_json"], None)
+        record["progress"] = progress if isinstance(progress, dict) else {}
+        try:
+            record["created_epoch"] = float(row["created_epoch"])
+        except (TypeError, ValueError, KeyError):
+            pass
+        try:
+            record["updated_epoch"] = float(row["updated_epoch"])
+        except (TypeError, ValueError, KeyError):
+            pass
+        return record
+
+    def load_crawl_job(self, job_id):
+        job_id = self._check_generic_job_id(job_id)
+        row = self.db.query_one(
+            "SELECT job_id, status, payload_json, progress_json,"
+            " created_epoch, updated_epoch FROM crawl_jobs WHERE job_id=?",
+            (job_id,))
+        if row is None:
+            return None
+        return self._crawl_record(row)
+
+    def load_crawl_jobs(self, limit=500, status=None):
+        sql = ("SELECT job_id, status, payload_json, progress_json,"
+               " created_epoch, updated_epoch FROM crawl_jobs")
+        args = []
+        if status:
+            sql += " WHERE status=?"
+            args.append(status)
+        sql += " ORDER BY created_epoch DESC, job_id DESC LIMIT ?"
+        args.append(max(1, int(limit or 500)))
+        result = []
+        for row in self.db.query(sql, tuple(args)):
+            record = self._crawl_record(row)
+            if record is not None:
+                result.append(record)
+        return result
+
+    def count_crawl_jobs(self, statuses=None):
+        sql = "SELECT COUNT(*) AS n FROM crawl_jobs"
+        args = ()
+        if statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            sql += " WHERE status IN (%s)" % placeholders
+            args = tuple(statuses)
+        row = self.db.query_one(sql, args)
+        try:
+            return int(row["n"]) if row else 0
+        except (TypeError, ValueError, KeyError):
+            return 0
+
+    def delete_crawl_job(self, job_id):
+        job_id = self._check_generic_job_id(job_id)
+        self.db.execute(
+            "DELETE FROM crawl_items WHERE job_id=?", (job_id,))
+        self.db.execute("DELETE FROM crawl_jobs WHERE job_id=?", (job_id,))
+
+    # -- 采集到的条目：逐条落库，seq 在同一任务内严格递增 -----------------
+    CRAWL_ITEM_COLUMNS = ("job_id", "seq", "category_key", "category_name",
+                          "page_no", "item_id", "title", "detail_url",
+                          "play_url", "media_url", "media_kind", "error",
+                          "discovered_epoch")
+
+    def max_crawl_seq(self, job_id):
+        job_id = self._check_generic_job_id(job_id)
+        return int(self.db.scalar(
+            "SELECT MAX(seq) FROM crawl_items WHERE job_id=?", (job_id,),
+            default=0) or 0)
+
+    def add_crawl_item(self, job_id, seq, item):
+        """写入一条采集条目（主键冲突就忽略，用来兜住重启后重跑同一页）。
+
+        ``item`` 用列名以外的键：category_key / category_name / page_no /
+        item_id / title / detail_url / play_url / media_url / media_kind /
+        error / discovered_epoch。返回 True 表示真的插进去了（False = 已存在）。
+        """
+        job_id = self._check_generic_job_id(job_id)
+        if not isinstance(item, dict):
+            return False
+        try:
+            seq = int(seq)
+        except (TypeError, ValueError):
+            return False
+        try:
+            discovered = float(item.get("discovered_epoch") or time.time())
+        except (TypeError, ValueError):
+            discovered = time.time()
+        values = (job_id, seq,
+                  str(item.get("category_key") or u""),
+                  item.get("category_name"),
+                  item.get("page_no"),
+                  item.get("item_id"),
+                  item.get("title"),
+                  item.get("detail_url"),
+                  item.get("play_url"),
+                  item.get("media_url"),
+                  item.get("media_kind"),
+                  item.get("error"),
+                  discovered)
+        inserted = self.db.execute(
+            "INSERT OR IGNORE INTO crawl_items"
+            "(job_id, seq, category_key, category_name, page_no, item_id,"
+            " title, detail_url, play_url, media_url, media_kind, error,"
+            " discovered_epoch) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            values)
+        # Database.execute 返回的是 rowcount（不是 cursor）
+        try:
+            return int(inserted or 0) > 0
+        except (TypeError, ValueError):  # pragma: no cover
+            return True
+
+    def crawl_item_keys(self, job_id, category_key=None):
+        """已入库条目的去重键（重启后重建 seen 集合用）。"""
+        job_id = self._check_generic_job_id(job_id)
+        sql = "SELECT category_key, item_id FROM crawl_items WHERE job_id=?"
+        args = [job_id]
+        if category_key:
+            sql += " AND category_key=?"
+            args.append(category_key)
+        rows = self.db.query(sql, tuple(args))
+        return [(row["category_key"], row["item_id"]) for row in rows]
+
+    def count_crawl_items(self, job_id, category_key=None, only_media=False,
+                          only_error=False):
+        job_id = self._check_generic_job_id(job_id)
+        sql = "SELECT COUNT(*) AS n FROM crawl_items WHERE job_id=?"
+        args = [job_id]
+        if category_key:
+            sql += " AND category_key=?"
+            args.append(category_key)
+        if only_media:
+            sql += " AND media_url IS NOT NULL AND media_url<>''"
+        if only_error:
+            sql += " AND error IS NOT NULL AND error<>''"
+        row = self.db.query_one(sql, tuple(args))
+        try:
+            return int(row["n"]) if row else 0
+        except (TypeError, ValueError, KeyError):
+            return 0
+
+    def list_crawl_items(self, job_id, category_key=None, offset=0, limit=50):
+        """按入库顺序（seq）分页读条目；界面翻列表就用这个。"""
+        job_id = self._check_generic_job_id(job_id)
+        sql = ("SELECT seq, category_key, category_name, page_no, item_id,"
+               " title, detail_url, play_url, media_url, media_kind, error,"
+               " discovered_epoch FROM crawl_items WHERE job_id=?")
+        args = [job_id]
+        if category_key:
+            sql += " AND category_key=?"
+            args.append(category_key)
+        sql += " ORDER BY seq ASC LIMIT ? OFFSET ?"
+        args.append(max(1, int(limit or 50)))
+        args.append(max(0, int(offset or 0)))
+        rows = self.db.query(sql, tuple(args))
+        return [dict(row) for row in rows]
+
+    def crawl_item_groups(self, job_id):
+        """按分类汇总（导入下载组时用：哪个分类有多少条、多少条有地址）。"""
+        job_id = self._check_generic_job_id(job_id)
+        rows = self.db.query(
+            "SELECT category_key, MAX(category_name) AS category_name,"
+            " COUNT(*) AS total,"
+            " SUM(CASE WHEN media_url IS NOT NULL AND media_url<>''"
+            "     THEN 1 ELSE 0 END) AS with_media,"
+            " SUM(CASE WHEN error IS NOT NULL AND error<>''"
+            "     THEN 1 ELSE 0 END) AS failed,"
+            " MIN(seq) AS first_seq FROM crawl_items WHERE job_id=?"
+            " GROUP BY category_key ORDER BY first_seq ASC", (job_id,))
+        return [dict(row) for row in rows]
+
+
+    # ------------------------------------------------------------------
     # 字幕批次（schema v6 / docs/SUBTITLE_BATCH_CONTRACT.md §7.3）
     # ------------------------------------------------------------------
     @staticmethod

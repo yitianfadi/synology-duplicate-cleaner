@@ -86,6 +86,10 @@ _QUERY_RE = re.compile(r"\?[^\s'\"]*")
 # v0070 列表页批量导入（docs/DOWNLOAD_CONTRACT.md §19）
 _CATALOG_PAGE_ATTEMPTS = 3      # 列表页/播放页抓取最多尝试次数（退避 1.5×n 秒）
 _CATALOG_PLAY_ATTEMPTS = 2      # 播放页解析的重试次数
+# 列表页上的播放页地址是按目录形态猜出来的，猜错就回详情页，按页面上真实存在
+# 的播放页链接逐个试（见 catalog.play_url_candidates）。
+_CATALOG_DETAIL_ATTEMPTS = 2    # 详情页抓取的重试次数
+_CATALOG_DETAIL_CANDIDATES = 3  # 详情页上最多试几个播放页候选
 _CATALOG_MAX_PAGES_LIMIT = 50   # max_pages 上限
 _CATALOG_DEFAULT_PAGES = 1
 _CATALOG_DEFAULT_ITEMS = 20     # max_items 缺省值
@@ -2667,6 +2671,37 @@ class DownloadService(object):
             time.sleep(1.5 * (attempt + 1))
         raise last or DownloadError("HTTP_STATUS", u"页面读取失败")
 
+    def _resolve_from_detail(self, client, item, settings):
+        """猜的播放页地址不好用时，改从详情页上真实存在的播放页链接里试。
+
+        列表页给的播放页地址是按目录形态推的（见 catalog 里的目录学习），站点
+        换了模板或条目要多集就会推空。这里回详情页，按页面上实际挂着的播放页
+        链接（按可信度排序）逐个试，第一个解出媒体地址的为准，并把条目的
+        `play_url` 改成真正成功那个，界面重试时就用它。失败一律回空字典，
+        由调用方保留原来的错误说明。
+        """
+        detail_url = item.get("detail_url") or u""
+        if not detail_url:
+            return {}
+        try:
+            detail_body, detail_final = self._catalog_fetch(
+                client, detail_url, _CATALOG_DETAIL_ATTEMPTS)
+        except DownloadError:
+            return {}
+        candidates = catalog.play_url_candidates(detail_body, detail_final)
+        for candidate in candidates[:_CATALOG_DETAIL_CANDIDATES]:
+            time.sleep(random.uniform(0.8, 1.6))
+            try:
+                body, final_url = self._catalog_fetch(
+                    client, candidate, _CATALOG_PLAY_ATTEMPTS)
+            except DownloadError:
+                continue
+            media = catalog.resolve_media(body, final_url)
+            if media.get("media_url"):
+                item["play_url"] = final_url or candidate
+                return media
+        return {}
+
     def _catalog_int(self, value, default, low, high, label):
         """把 payload 里的数字参数夹进范围，非法值直接 400。"""
         if value in (None, u""):
@@ -2778,21 +2813,25 @@ class DownloadService(object):
                     if index:
                         time.sleep(random.uniform(1.0, 2.0))
                     play_url = item.get("play_url") or u""
+                    failure = u""
+                    media = {}
                     if not play_url:
-                        item["error"] = u"缺少播放页地址"
-                        unresolved += 1
-                        continue
-                    try:
-                        play_body, _play_url = self._catalog_fetch(
-                            play_client, play_url, _CATALOG_PLAY_ATTEMPTS)
-                    except DownloadError as exc:
-                        item["error"] = _sanitize_error(
-                            exc.message,
-                            settings.get("download_cookie") or u"")[
-                            :_MAX_ERROR_CHARS]
-                        unresolved += 1
-                        continue
-                    media = catalog.resolve_media(play_body, play_url)
+                        failure = u"缺少播放页地址"
+                    else:
+                        try:
+                            play_body, play_final = self._catalog_fetch(
+                                play_client, play_url, _CATALOG_PLAY_ATTEMPTS)
+                            media = catalog.resolve_media(play_body, play_final)
+                        except DownloadError as exc:
+                            failure = _sanitize_error(
+                                exc.message,
+                                settings.get("download_cookie") or u"")[
+                                :_MAX_ERROR_CHARS]
+                    if not media.get("media_url"):
+                        # 猜的播放页地址不存在 / 里面没媒体：回详情页，用页面上
+                        # 真实存在的播放页链接再试一轮（多花几次请求，换成功率）
+                        media = self._resolve_from_detail(
+                            play_client, item, settings) or media
                     if not item.get("title") and media.get("title"):
                         # 列表页没给标题时用播放页标题兜底
                         item["title"] = media["title"]
@@ -2801,7 +2840,7 @@ class DownloadService(object):
                         item["kind"] = media.get("kind") or u""
                         resolved += 1
                     else:
-                        item["error"] = u"播放页里没有可用的媒体地址"
+                        item["error"] = failure or u"播放页里没有可用的媒体地址"
                         unresolved += 1
             finally:
                 play_client.close()

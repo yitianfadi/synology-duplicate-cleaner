@@ -12,6 +12,7 @@ from .auth import AuthManager
 from .browse import BrowseService
 from .convert import ConvertService
 from .avmerge import AVMergeService
+from .crawls import CatalogCrawlService
 from .deletion import DeletionManager
 from .downloads import DownloadService
 from .download_subs import DownloadSubscriptionService
@@ -46,7 +47,8 @@ class Services(object):
                  notification_service=None, scheduler_service=None,
                  subtitle_watch_service=None, permission_inspector=None,
                  download_service=None, download_subs_service=None,
-                 convert_service=None, avmerge_service=None):
+                 convert_service=None, avmerge_service=None,
+                 crawl_service=None):
         self.config = runtime_config
         self.store = store
         self.settings = settings_manager
@@ -70,6 +72,8 @@ class Services(object):
         self.convert = convert_service
         # v0059：音视频合成（拼接 + 混流）
         self.avmerge = avmerge_service
+        # v0071：整站后台采集（目录站整站爬取 → 按分类导入下载组）
+        self.crawls = crawl_service
 
     def shutdown(self, timeout=5.0):
         # 先停升级 drain 监视，避免正常退出时又把扫描暂停。
@@ -124,6 +128,11 @@ class Services(object):
         try:
             if self.avmerge is not None:
                 self.avmerge.shutdown(timeout=timeout)
+        except Exception:
+            pass
+        try:
+            if self.crawls is not None:
+                self.crawls.shutdown(timeout=timeout)
         except Exception:
             pass
         try:
@@ -303,6 +312,13 @@ def build_services(runtime_config):
     avmerge_service = AVMergeService(
         runtime_config, store, share_service, settings_manager.get)
     avmerge_service.start()
+    # v0071：整站后台采集（用户交一个地址，后台走完「入口壳 → 全部分类 → 每类全部页」）。
+    # 采完**不会自动开始下载**：要用户在页面上点「导入」，按一个分类一个下载组交给
+    # download_service，所以这里把它注进来（整站串行，一次只发一个请求）。
+    crawl_service = CatalogCrawlService(
+        runtime_config, store, share_service, settings_manager.get,
+        download_service=download_service)
+    crawl_service.start()
     # 升级 drain 握手：preupgrade 写 <var>/upgrade.drain，后端暂停扫描后写 done。
     upgrade_monitor = UpgradeDrainMonitor(runtime_config.data_dir, scan_manager)
     upgrade_monitor.start()
@@ -313,4 +329,4 @@ def build_services(runtime_config):
                     trash_manager, notification_service, scheduler_service,
                     subtitle_watch_service, permission_inspector,
                     download_service, download_subs_service,
-                    convert_service, avmerge_service)
+                    convert_service, avmerge_service, crawl_service)
