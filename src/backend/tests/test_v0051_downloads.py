@@ -13,7 +13,8 @@ import threading
 import time
 import unittest
 
-from tests.helpers import write_bytes, write_text
+from tests.helpers import (relax_posix_blocked_prefixes, write_bytes,
+                           write_text)
 
 from dupcleaner import config, hls
 from dupcleaner import downloads as downloads_module
@@ -209,6 +210,10 @@ class ShareStub(object):
 class DownloadHarness(object):
     def __init__(self, notifier=None):
         self.tmpdir = tempfile.mkdtemp(prefix="dc-dl-")
+        # Linux 上 /tmp 在 config.POSIX_BLOCKED_PREFIXES 里，输出目录会被判
+        # 「禁止访问系统目录」→ 任务直接 failed。只放宽临时目录所在那一条，
+        # 黑名单其余条目与共享文件夹归属检查照旧（见 helpers 里的说明）。
+        self._restore_prefixes = relax_posix_blocked_prefixes(self.tmpdir)
         self.share = os.path.join(self.tmpdir, "share")
         self.downloads = os.path.join(self.share, "downloads")
         os.makedirs(self.downloads, exist_ok=True)
@@ -281,6 +286,9 @@ class DownloadHarness(object):
             except Exception:
                 pass
             shutil.rmtree(self.tmpdir, ignore_errors=True)
+            restore = getattr(self, "_restore_prefixes", None)
+            if restore:
+                restore()
 
 
 # ----------------------------------------------------------------------

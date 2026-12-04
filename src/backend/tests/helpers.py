@@ -34,6 +34,43 @@ def write_text(path, text):
     return write_bytes(path, text.encode("utf-8"))
 
 
+def posix_top_level_prefix(path):
+    """POSIX 绝对路径的顶层前缀：``/tmp/dc-dl-x/share`` → ``/tmp``。
+
+    Windows 绝对路径（``D:\\Temp\\x``）返回 None —— 黑名单比的是
+    ``WINDOWS_BLOCKED_PREFIXES``，不该被这里动到。
+    """
+    parts = os.path.normpath(os.path.abspath(path)).lstrip(os.sep)
+    head = parts.split(os.sep, 1)[0] if parts else u""
+    return (os.sep + head) if (os.sep == "/" and head) else None
+
+
+def relax_posix_blocked_prefixes(path):
+    """用例存活期间只放宽 ``path`` 所在那一个顶层前缀，返回还原函数。
+
+    为什么需要：套件用 ``config.POSIX_BLOCKED_PREFIXES`` 拒绝把系统目录当下载
+    输出目录，NAS 上共享文件夹都在 ``/volume1/…``，这条规则本身是对的、必须保留；
+    但 Linux 开发机上 ``tempfile.mkdtemp`` 只会落在 ``/tmp``，工作区又在
+    ``/home``，两个都在黑名单里，下载用例第一步就被自家安全闸门挡掉
+    （``禁止访问系统目录: /tmp/dc-dl-*/share/downloads``，表现为
+    ``'failed' != 'done'``）。原作者机器是 Windows，命中不到，所以这批用例
+    在 Linux 上从来没绿过。
+
+    只摘掉临时目录所在的那一条（``/tmp`` 或 ``/home``），黑名单其它条目
+    与共享文件夹归属检查照旧生效；``cleanup()`` 里必须调用还原函数。
+    """
+    prefix = posix_top_level_prefix(path)
+    saved = config.POSIX_BLOCKED_PREFIXES
+    if prefix:
+        config.POSIX_BLOCKED_PREFIXES = tuple(
+            item for item in saved if item.rstrip("/") != prefix.rstrip("/"))
+
+    def restore():
+        config.POSIX_BLOCKED_PREFIXES = saved
+
+    return restore
+
+
 def make_web_dir(parent):
     web_dir = os.path.join(parent, "web")
     os.makedirs(web_dir, exist_ok=True)
@@ -48,6 +85,14 @@ class Harness(object):
 
     def __init__(self, dev_roots=None):
         self.tmpdir = tempfile.mkdtemp(prefix="dc-test-")
+        # 同 relax_posix_blocked_prefixes 的说明：Linux 上临时目录落在 /tmp，
+        # 会被 POSIX_BLOCKED_PREFIXES 判成「禁止访问系统目录」，整批用例（字幕 /
+        # 扫描 / 共享 / 权限…）在 Linux 上一直红着。只放宽临时目录那一条。
+        self._restore_prefixes = relax_posix_blocked_prefixes(self.tmpdir)
+        # 同 relax_posix_blocked_prefixes 的说明：Linux 上临时目录落在 /tmp，
+        # 会被 POSIX_BLOCKED_PREFIXES 判成「禁止访问系统目录」，整批用例（字幕 /
+        # 扫描 / 共享 / 权限…）在 Linux 上一直红着。只放宽临时目录那一条。
+        self._restore_prefixes = relax_posix_blocked_prefixes(self.tmpdir)
         self.dev_root = os.path.join(self.tmpdir, "share")
         os.makedirs(self.dev_root, exist_ok=True)
         roots = list(dev_roots) if dev_roots else [self.dev_root]
@@ -124,6 +169,9 @@ class Harness(object):
             self.services.shutdown()
         finally:
             shutil.rmtree(self.tmpdir, ignore_errors=True)
+            restore = getattr(self, "_restore_prefixes", None)
+            if restore:
+                restore()
 
 
 class HttpClient(object):

@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-04T10:14:36+0800",
+  "generated_at": "2026-12-04T12:20:47+0800",
   "summary": {
-    "PASS": 264,
-    "FAIL": 2,
+    "PASS": 265,
+    "FAIL": 1,
     "UNVERIFIED": 0
   },
   "results": [
@@ -45,14 +45,14 @@
     {
       "id": "BE-UNITTEST",
       "name": "后端 unittest 全部通过",
-      "status": "FAIL",
-      "detail": "Ran 952 tests in 77.983s | ['ERROR: test_real_pause_splits_records_and_resumes (test_checkpoint_records.ResumeFromRecordsTableTest.test_real_pause_splits_records_and_resumes)', 'ERROR: test_file_changed_is_skipped (test_deletion.PlanAndDeleteTest.test_file_changed_is_skipped)', 'ERROR: test_keeper_cannot_be_deleted (test_deletion.PlanAndDeleteTest.test_keeper_cannot_be_deleted)', 'ERROR: test_manual_groups_never_auto_deleted (test_deletion.PlanAndDeleteTest.test_manual_groups_never_auto_deleted)', 'ERROR: test_mtime_fallback_group_deletable (test_deletion.PlanAndDeleteTest.test_mtime_fallback_group_deletable)', 'ERROR: test_permanent_delete_requires_phrase (test_deletion.PlanAndDeleteTest.test_permanent_delete_requires_phrase)', 'ERROR: test_plan_bound_to_session (test_deletion.PlanAndDeleteTest.test_plan_bound_to_session)', 'ERROR: test_plan_expires (test_deletion.PlanAndDeleteTest.test_plan_expires)'] | tail=['======================================================================', 'FAIL: test_xlsx_api_endpoint (test_video.VideoScanTest.test_xlsx_api_endpoint)', '----------------------------------------------------------------------', 'Traceback (most recent call last):', '  File \"/home/zhouyi/workspace/qunhui/synology-duplicate-cleaner/src/backend/tests/test_video.py\", line 962, in test_xlsx_api_endpoint', '    self.assertEqual(status, 202)', 'AssertionError: 403 != 202', '', '----------------------------------------------------------------------', 'Ran 952 tests in 77.983s', '', 'FAILED (failures=65, errors=221, skipped=1)']"
+      "status": "PASS",
+      "detail": ""
     },
     {
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 952 tests in 77.983s"
+      "detail": "Ran 952 tests in 228.409s"
     },
     {
       "id": "BE-NO-AUTODELETE",
