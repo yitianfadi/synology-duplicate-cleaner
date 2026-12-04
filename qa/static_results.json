@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-02T22:29:34+0800",
+  "generated_at": "2026-12-04T10:14:36+0800",
   "summary": {
-    "PASS": 266,
-    "FAIL": 0,
+    "PASS": 264,
+    "FAIL": 2,
     "UNVERIFIED": 0
   },
   "results": [
@@ -28,7 +28,7 @@
       "id": "BE-FILE-COUNT",
       "name": "后端 Python 文件数",
       "status": "INFO",
-      "detail": "92"
+      "detail": "94"
     },
     {
       "id": "BE-SRC-HYGIENE",
@@ -45,14 +45,14 @@
     {
       "id": "BE-UNITTEST",
       "name": "后端 unittest 全部通过",
-      "status": "PASS",
-      "detail": ""
+      "status": "FAIL",
+      "detail": "Ran 952 tests in 77.983s | ['ERROR: test_real_pause_splits_records_and_resumes (test_checkpoint_records.ResumeFromRecordsTableTest.test_real_pause_splits_records_and_resumes)', 'ERROR: test_file_changed_is_skipped (test_deletion.PlanAndDeleteTest.test_file_changed_is_skipped)', 'ERROR: test_keeper_cannot_be_deleted (test_deletion.PlanAndDeleteTest.test_keeper_cannot_be_deleted)', 'ERROR: test_manual_groups_never_auto_deleted (test_deletion.PlanAndDeleteTest.test_manual_groups_never_auto_deleted)', 'ERROR: test_mtime_fallback_group_deletable (test_deletion.PlanAndDeleteTest.test_mtime_fallback_group_deletable)', 'ERROR: test_permanent_delete_requires_phrase (test_deletion.PlanAndDeleteTest.test_permanent_delete_requires_phrase)', 'ERROR: test_plan_bound_to_session (test_deletion.PlanAndDeleteTest.test_plan_bound_to_session)', 'ERROR: test_plan_expires (test_deletion.PlanAndDeleteTest.test_plan_expires)'] | tail=['======================================================================', 'FAIL: test_xlsx_api_endpoint (test_video.VideoScanTest.test_xlsx_api_endpoint)', '----------------------------------------------------------------------', 'Traceback (most recent call last):', '  File \"/home/zhouyi/workspace/qunhui/synology-duplicate-cleaner/src/backend/tests/test_video.py\", line 962, in test_xlsx_api_endpoint', '    self.assertEqual(status, 202)', 'AssertionError: 403 != 202', '', '----------------------------------------------------------------------', 'Ran 952 tests in 77.983s', '', 'FAILED (failures=65, errors=221, skipped=1)']"
     },
     {
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 933 tests in 245.504s"
+      "detail": "Ran 952 tests in 77.983s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1496,7 +1496,7 @@
     },
     {
       "id": "SPK-DIST",
-      "name": "构建产物存在（DuplicateCleaner-1.1.0-0069.spk）",
+      "name": "构建产物存在（DuplicateCleaner-1.1.0-0070.spk）",
       "status": "PASS",
       "detail": ""
     },
@@ -1508,7 +1508,7 @@
     },
     {
       "id": "SPK-VERSION",
-      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0069）一致",
+      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0070）一致",
       "status": "PASS",
       "detail": ""
     },
@@ -1563,8 +1563,8 @@
     {
       "id": "SPK-VAAPI-BUNDLE",
       "name": "package.tgz 含 VAAPI 运行库与 iHD/i965 驱动（自包含）",
-      "status": "PASS",
-      "detail": ""
+      "status": "FAIL",
+      "detail": "missing=['lib/vaapi/dri/i965_drv_video.so', 'lib/vaapi/dri/iHD_drv_video.so', 'lib/vaapi/libigdgmm.so.12', 'lib/vaapi/libva-drm.so.2', 'lib/vaapi/libva.so.2']"
     },
     {
       "id": "SPK-PKG-UI-PLACEHOLDER",

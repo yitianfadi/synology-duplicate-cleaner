@@ -576,7 +576,7 @@ CREATE TABLE IF NOT EXISTS subtitle_batches (
 
 **测试**：`tests/test_v0069_subtitle_delete.py`（13 例）、e2e `SUB-DEL-01..04`、
 static `BE-SUBTITLE-DELETE` / `FE-SUBTITLE-DELETE-UI` / `BE-TIME-DISPLAY` / `FE-TIME-DISPLAY`。
-版本 1.1.0-0069；SQLite schema 不变（仍 v11），无迁移。
+版本 1.1.0-0070；SQLite schema 不变（仍 v11），无迁移。
 
 
 
