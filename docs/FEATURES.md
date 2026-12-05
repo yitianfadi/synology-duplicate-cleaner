@@ -1,6 +1,6 @@
 # 功能总览（按功能 / 关键词检索）
 
-> 基线版本 **1.1.0-0072**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
+> 基线版本 **1.1.0-0073**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
 > 只看安装与使用：[README](../README.md)；看历史版本：[CHANGELOG](CHANGELOG.md)；看接口细节：各 `*_CONTRACT.md`。
 
 ## 0. 关键词速查表
@@ -210,13 +210,15 @@
 
 ## 6. 格式转换
 
-**关键词**：格式转换、convert、转码、transcode、换容器、remux、重编码、预设、VAAPI、QSV、NVDEC、硬件编码、批量分批、覆盖进回收站、删除源文件。
+**关键词**：格式转换、convert、转码、transcode、换容器、remux、重编码、预设、VAAPI、QSV、NVDEC、硬件编码、核显、硬件加速不可用、glibc 基线、重新探测硬件、批量分批、覆盖进回收站、删除源文件。
 
 - 入口：转换页；`POST /api/convert`（单条）、`/api/convert/bulk`、`GET /api/convert/queue`；`GET /api/convert/capabilities`。
 - 16 个预设：视频互转（MP4 H.264/H.265、MKV、WEBM VP9、MOV、TS、AVI）、音频互转（MP3/AAC/FLAC/WAV/OGG/OPUS）、仅换封装（copy，秒级无损）。
 - 队列：并发 1–2（默认 1）、实时进度/速度/fps/ETA、取消/重试/删除、重启回队列；单请求 ≤200 个自动分批，活动任务上限 2000。
 - 覆盖/删源：默认 `convert_overwrite=trash`（同名旧产物移入套件回收站，可恢复）、`convert_delete_source=true`（成功后删源）；源后缀可多选（`convert_source_extensions`）。
-- 硬件：`convert_hwaccel=auto|off`，**两层**——① 能力探测：每次探 VAAPI 都实跑一次最小 `init_hw_device` 初始化，起不来就在 `GET /api/convert/capabilities` 里报 `available=false` 与原因，界面「硬件」那行跟着变，硬件预设压根不上硬件直接按 CPU 跑（不会因此失败）；② 真跑中途硬件编码非零退出（驱动 / 格式不支持等）：三个硬件预设都会**自动改用同容器 CPU 预设重跑**，任务标 `hw_fallback=true`、提示「硬件编码失败，已回退 CPU 编码」并记审计 `convert_hw_fallback`；回退那趟也失败才算任务失败（此时错误文本是 CPU 那趟的）。
+- 硬件：`convert_hwaccel=auto|off`（只有这两档，**没有「强制开」**）。**用不用得上核显首先取决于你选的是哪个预设**：硬件编码是三个独立预设「MP4 · H.264 + AAC（硬件，快）」「MP4 · H.265 + AAC（硬件，快）」「MKV · H.264 + AAC（硬件，快）」，而**默认预设是 CPU 的「MP4 · H.264 + AAC」**，硬件项还排在视频下拉的**最后三个**——不主动选、不滚到底，就永远是 `libx264` 软编。
+- 硬件的三层保护与诊断（v0073 起界面上看得见）：① **探测**：`hwaccel.detect()` 找设备（`/dev/dri/renderD128` / `card0`）→ 找驱动（iHD 优先、i965 兜底）→ `probe_vaapi()` 实跑一次最小 `init_hw_device`；结果**在进程内缓存**，v0073 起可以 `GET /api/convert/capabilities?refresh=1`（转换页「重新探测硬件」按钮）强制重探，补了库或改了权限**不用重启套件**；② **界面**：转换页顶部硬件状态行直接写「核显硬编：`<driver>` · `<device>`」或「核显硬编不可用：<原因原文>」（原因可能很长，完整原文在 `title` 属性里悬停可看；`convert_hwaccel=off` 时直接用后端那句「已在设置里关闭硬件加速」），不可用的硬件预设置在dropdown里标「（不可用）」；③ **运行**：选了硬件预设但探测不可用会**直接失败**（`HWACCEL_UNAVAILABLE`，不会静默退回 CPU）；真跑中途硬件编码非零退出（驱动/格式不支持等）才自动改用同容器 CPU 预设重跑，任务标 `hw_fallback=true`、提示「硬件编码失败，已回退 CPU 编码」并记审计 `convert_hw_fallback`；源编码不在驱动支持表里（iHD：h264/hevc/vp9，i965：h264/vp8/vp9，未知编码一律按不支持）时**只有编码走 GPU、解码走 CPU**（`format=nv12,hwupload`），提速有限。
+- **随包 VAAPI 库必须低基线**（v0073 修的就是这个）：DSM 7 的 glibc 落在 `[2.28, 2.34)`，而 Debian bookworm 的 libva/gmmlib/iHD 要 `GLIBC_2.34` → 在 NAS 上 `dlopen` 直接失败 → VAAPI 永远不可用。v0071 是包里没库、v0072 是库太新，两版都表现为「转换不用 GPU 加速」。现在随包的是 v0065–v0069 那套（libva 2.22 / iHD 25.2.4，门槛 2.14–2.17），并且 `build_spk.py` 与体检 `SPK-VAAPI-GLIBC` 双向把门：必需件超过 glibc 2.31 就拒绝打包。详见 [SPK_PACKAGING §6.1](SPK_PACKAGING.md)。
 - 文档：[CONVERT_CONTRACT.md](CONVERT_CONTRACT.md)、[ARCHITECTURE §22](ARCHITECTURE.md)。
 
 ---

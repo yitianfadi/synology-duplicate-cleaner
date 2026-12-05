@@ -1652,8 +1652,31 @@ class ConvertService(object):
             hwaccel.DRIVER_CODECS.get(info.get("driver") or "", ()))
         return state
 
-    def capabilities(self):
+    @staticmethod
+    def _reset_hw_probe(tool):
+        """v0073：强制清掉 VAAPI 探测缓存（两处都清）。
+
+        - `hwaccel` 的模块级探测缓存（设备 / 驱动 / 库路径）；
+        - `FFmpegTool` 的最小 `init_hw_device` 结果缓存。
+
+        失败结果同样被缓存，所以必须两边都清，refresh 才会真的重跑一次探测，
+        而不是直接把上次的失败返回给前端。
+        """
+        hwaccel.reset_cache()
+        reset = getattr(tool, "reset_vaapi_probe", None)
+        if callable(reset):
+            reset()
+
+    def capabilities(self, refresh=False):
+        """能力快照（v0073：支持强制重新探测硬件）。
+
+        `refresh=True` 时先清 VAAPI 探测缓存再走原有逻辑，供用户在补库 /
+        改权限 / 换驱动之后立刻看到新结果；缺省 `refresh=False` 与之前行为
+        完全一致（不额外清缓存、不额外探测）。
+        """
         tool = self._ffmpeg
+        if refresh:
+            self._reset_hw_probe(tool)
         available = bool(tool.available())
         encoders = tool.encoders() if available else []
         enc_set = frozenset(encoders)

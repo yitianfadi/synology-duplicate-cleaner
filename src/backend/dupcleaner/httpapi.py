@@ -1023,8 +1023,11 @@ class Api(object):
 
     def _convert_capabilities(self, request, session, params):
         # 能力探测只要求管理员；enabled 恒为 True（v0058 起不再有开关）。
+        # v0073：?refresh=1|true|yes|on 强制重新探测 VAAPI 硬件；权限与响应
+        # 结构都不变（不新增端点，hardware 块字段不增不减）。
         self._require_admin(session, u"仅管理员可以使用格式转换")
-        return json_response(self._convert_service().capabilities())
+        return json_response(self._convert_service().capabilities(
+            refresh=_query_bool(request, "refresh")))
 
     def _convert_list(self, request, session, params):
         service = self._require_convert_admin(session)

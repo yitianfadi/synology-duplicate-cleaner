@@ -1,7 +1,7 @@
 # 打包、部署与运维（DSM 7 SPK）
 
-> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0072` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
-> 产物：`dist/DuplicateCleaner-1.1.0-0072.spk` + SHA256 校验文件
+> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0073` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
+> 产物：`dist/DuplicateCleaner-1.1.0-0073.spk` + SHA256 校验文件
 
 ## 1. 运行依赖与前置条件
 
@@ -63,8 +63,8 @@ python build/build_spk.py
 产物：
 
 ```
-dist/DuplicateCleaner-1.1.0-0072.spk
-dist/DuplicateCleaner-1.1.0-0072.spk.sha256
+dist/DuplicateCleaner-1.1.0-0073.spk
+dist/DuplicateCleaner-1.1.0-0073.spk.sha256
 ```
 
 构建脚本做了：
@@ -92,7 +92,7 @@ rm -rf build/stage/package/app/tests build/stage/package/app/**/__pycache__
 cp -a src/web/. build/stage/package/web/
 cp -a spk/ui/. build/stage/package/ui/
 cp -a spk/port_conf/. build/stage/package/port_conf/
-echo "1.1.0-0072" > build/stage/package/VERSION
+echo "1.1.0-0073" > build/stage/package/VERSION
 # 2) package.tgz
 tar -czf build/stage/package.tgz -C build/stage/package .
 # 3) 外层
@@ -104,7 +104,7 @@ sed -i '/^checksum=/d' build/stage/spk/INFO
 echo "checksum=\"$MD5\"" >> build/stage/spk/INFO
 chmod 755 build/stage/spk/scripts/*
 # 4) 未压缩外层 tar
-tar -cf dist/DuplicateCleaner-1.1.0-0072.spk -C build/stage/spk .
+tar -cf dist/DuplicateCleaner-1.1.0-0073.spk -C build/stage/spk .
 ```
 
 > 注意：手工构建时 `ui/index.html` 里的 `__DUP_BACKEND_SCHEME__` 需要替换为 `http` 或 `https`；`ui` 必须在 package.tgz 里。
@@ -112,9 +112,9 @@ tar -cf dist/DuplicateCleaner-1.1.0-0072.spk -C build/stage/spk .
 ### 3.3 构建后自检
 
 ```bash
-tar -tf dist/DuplicateCleaner-1.1.0-0072.spk
+tar -tf dist/DuplicateCleaner-1.1.0-0073.spk
 # 应包含 INFO、package.tgz、PACKAGE_ICON.PNG、conf/*、scripts/*
-mkdir -p /tmp/dupcheck && tar -xf dist/DuplicateCleaner-1.1.0-0072.spk -C /tmp/dupcheck
+mkdir -p /tmp/dupcheck && tar -xf dist/DuplicateCleaner-1.1.0-0073.spk -C /tmp/dupcheck
 tar -tzf /tmp/dupcheck/package.tgz | head -50
 grep -E '^(package|version|os_min_ver|dsmuidir|dsmappname|adminport)=' /tmp/dupcheck/INFO
 python -m json.tool /tmp/dupcheck/conf/privilege
@@ -128,7 +128,7 @@ Windows 自带 `tar.exe`（bsdtar）也可执行 `tar -tf`、`tar -xf`。
 ### 4.1 上传安装
 
 1. DSM → **套件中心** → **手动安装**（右上角“手动安装”按钮）。
-2. 选择 `DuplicateCleaner-1.1.0-0072.spk`。
+2. 选择 `DuplicateCleaner-1.1.0-0073.spk`。
 3. 阅读风险提示/许可证；如 DSM 提示“未知发布者”，确认信任来源后继续。
    - DSM 7.2+ 若禁止未签名第三方套件，需在 **套件中心 → 设置 → 常规 → 信任层级** 调整为允许（或对套件签名，见 §9）。
 4. 安装前确认已安装 **Python3**；未安装会被 `preinst` 拒绝并提示。
@@ -228,81 +228,60 @@ sudo synopkg stop DuplicateCleaner
 不会静默跳过或删除。若回收站提示不可用，请确认 `duplicatecleaner` 对 `#recycle` 也有写入权限（授权时应用到子文件夹/文件），
 或先改用永久删除（需二次确认）。
 
-### 6.1 VAAPI 硬件编解码（v0065）
+### 6.1 VAAPI 硬件编解码（v0065 引入；v0073 修正随包库基线）
 
-`package.tgz` 里额外有：
+`package.tgz` 里额外有（**v0073 起就是这一套**）：
 
 ```
-lib/vaapi/libva.so.2             # libva 2.17.0（MIT）
-lib/vaapi/libva-drm.so.2
-lib/vaapi/libigdgmm.so.12        # iHD 依赖的 GMM 22.3.3（MIT）
-lib/vaapi/libdrm.so.2            # 2.4.114：libva-drm 硬依赖，DSM 上不一定有
-lib/vaapi/libdrm_intel.so.1      # 147 KB：i965 兜底要用
-lib/vaapi/libpciaccess.so.0      # 0.17：libdrm_intel 要用
-lib/vaapi/libigfxcmrt.so.7       # i965 老驱动的运行时依赖（MIT）
-lib/vaapi/dri/iHD_drv_video.so   # 23.1.1：HEVC/VP9 硬解 + H.264/HEVC 硬编
-lib/vaapi/dri/i965_drv_video.so  # 2.4.1：老驱动兜底
+lib/vaapi/libva.so.2             # libva 2.22（MIT）        · glibc 门槛 2.17
+lib/vaapi/libva-drm.so.2         # libva-drm               · 门槛 2.2.5（依赖宿主的 libdrm.so.2）
+lib/vaapi/libigdgmm.so.12        # gmmlib 22.x（MIT）       · 门槛 2.14
+lib/vaapi/dri/iHD_drv_video.so   # iHD 25.2.4（57be52df5）  · 门槛 2.17 ← 主力驱动
+lib/vaapi/dri/i965_drv_video.so  # i965 老驱动兜底          · 门槛 2.34（见下）
 lib/vaapi/README-VAAPI.txt
 ```
 
-- 为什么随包：BtbN 8.1 对 libva 用 **implib（运行时 dlopen）**，系统里没有
-  `libva.so.2` 时启用 VAAPI 会直接断言退出；iHD 还需要 `libigdgmm.so.12`。
-- 为什么不用 Emby 的目录：`/volume1/@appstore/EmbyServer/lib` 里有旧 `libc.so.6`，
-  整个塞进 `LD_LIBRARY_PATH` 会让 FFmpeg 报 `GLIBC_2.28 not found`。
-- 运行时由 `dupcleaner/hwaccel.py` 自动拼 `LIBVA_DRIVER_NAME` /
-  `LIBVA_DRIVERS_PATH` / `LD_LIBRARY_PATH`，套件用户已在 `videodriver` 组里。
-- 源码不提交二进制（`vendor/vaapi/` 在 `.gitignore`）。**补件口径（2026-12-04 实测可用）**：
-  取 Debian **bookworm amd64 正式包**（都在 main，无需 contrib/non-free）解出 so 放进
-  `vendor/vaapi/`（驱动放 `vendor/vaapi/dri/`），文件名照上面的清单改：
-
-  ```bash
-  cd /tmp && for f in \
-    main/libv/libva/libva2_2.17.0-1_amd64.deb \
-    main/libv/libva/libva-drm2_2.17.0-1_amd64.deb \
-    main/i/intel-gmmlib/libigdgmm12_22.3.3+ds1-1_amd64.deb \
-    main/i/intel-media-driver/intel-media-va-driver_23.1.1+dfsg1-1_amd64.deb \
-    main/i/intel-media-driver/libigfxcmrt7_23.1.1+dfsg1-1_amd64.deb \
-    main/i/intel-vaapi-driver/i965-va-driver_2.4.1+dfsg1-1_amd64.deb ; do
-      curl -fsS -O "http://deb.debian.org/debian/pool/$f"
-      n=$(basename "$f" .deb); mkdir -p "x-$n"
-      (cd "x-$n" && ar x "../$n.deb" && tar -xf data.tar.xz)
-    done
-  # libva.so.2 / libva-drm.so.2 / libigdgmm.so.12 / libigfxcmrt.so.7 → vendor/vaapi/
-  # dri/iHD_drv_video.so（来自 intel-media-va-driver）/ dri/i965_drv_video.so → vendor/vaapi/dri/
-  ```
-
-  bookworm 起 iHD 已不再分 `-non-free`（`intel-media-va-driver` 就是完整驱动），也**没有**
-  `i965-va-driver-shaders` 变体，所以 i965 只作老驱动兜底。也可以从任意已装
-  Emby/CodecPack 的机器复制同名文件。`build/build_spk.py` 会写
-  `lib/vaapi/README-VAAPI.txt` 记录来源与版本。
-- **glibc 门槛**：上面这套 bookworm 库要求宿主 **glibc ≥ 2.34**（`objdump -T` 实测；i965
-  只需 2.29）。宿主 glibc 更旧时这些库加载失败，但**不会让转换失败**：`hwaccel.detect()`
-  会实跑一次最小 VAAPI 初始化，失败就报 `available=false`，硬件预设自动回退同容器 CPU
-  预设（`hw_fallback=true`）。要兼容更老的 glibc，就把上面的包换成 Debian bullseye
-  （libva 2.10 / gmmlib 21.1 / iHD 21.3）或 buster（libva 2.4 / iHD 2.4）的同名文件。
-- **缺件时构建不会失败，但体检会 FAIL**：`qa/static_checks.py` 的 `SPK-VAAPI-BUNDLE`
-  检查 `package.tgz` 里五个必备文件（缺 `libigfxcmrt.so.7` 只影响 i965 兜底，不在必备之列）。
-  忘了补 `vendor/vaapi/` 打出来的包只有 ~83 MB（补上约 94 MB），x86_64 上启用硬件加速会
-  失败回退 CPU——看到「包变小了」就是忘补运行库。
+- **为什么随包**：BtbN 8.1 对 libva 用 **implib（运行时 dlopen）**，系统里没有
+  `libva.so.2` 时启用 VAAPI 会直接失败；iHD 还需要 `libigdgmm.so.12`。
+- **为什么必须是这套库（v0073 的教训，最重要的一条）**：随包库的 **glibc 门槛必须低于
+  DSM 的 glibc**。DSM 7 的 glibc 落在 `[2.28, 2.34)`——内置 ffmpeg 8.1 只要求
+  `GLIBC_2.28` 且能在 NAS 上正常跑，而 Debian **bookworm** 的 libva / gmmlib / iHD 要
+  `GLIBC_2.34`，在 DSM 上 `dlopen` 直接失败 → 探测报「VAAPI 初始化失败」→ 硬件预设置灰、
+  选了硬编就 `HWACCEL_UNAVAILABLE`。**v0071 是包里没库、v0072 是库太新，两版都表现为
+  「转换不用 GPU 加速」**。v0065–v0069 那套（libva 2.22 / iHD 25.2.4，门槛 2.14–2.17）
+  在 DS920+（Gemini Lake）实测可用：iHD 硬编 H.264 **3.49×**、硬解 HEVC + 硬编 H.264
+  全 GPU **9.07×（273 fps）**。
+- **闸门（v0073 新增，防复发）**：`build/build_spk.py` 的 `check_vaapi_glibc()` 在打包时
+  逐个量 `lib/vaapi/*` 的最高 `GLIBC_x.y` 符号版本——**必需件**（libva / libva-drm /
+  libigdgmm / iHD）超过 `VAAPI_GLIBC_CEILING`（当前 **2.31**）直接 `SystemExit` 拒绝打包；
+  **兜底件**（i965、libdrm 一族）超标只打印警告。`qa/static_checks.py` 的 `SPK-VAAPI-GLIBC`
+  对**产物**复核同一口径，上限从 `build_spk.py` 读，避免两处漂移。
+- **i965 那份门槛 2.34 为什么还留着**：`hwaccel._pick_driver` 是 iHD → i965 顺序，有 iHD
+  就永远不会加载 i965；而且它还依赖宿主的 `libdrm_intel.so.1`（DSM 未必有）。留着只是给
+  Gen8/Gen9 老机型一个名义兜底——**那些机型实际大概率仍然用不了**，真要支持就得另找低基线的
+  i965 并连 `libdrm_intel` 一起补，且两者都过闸门。
+- **不要再补 libdrm / libdrm_intel / libpciaccess / libigfxcmrt**：v0065 没带它们也能跑，
+  说明 DSM 自带的 `libdrm.so.2` 是好的；v0072 把 bookworm 的 libdrm（门槛 2.33）塞进
+  `LD_LIBRARY_PATH` 前面，反而可能把能用的系统库挤掉。
+- **补件口径**：`vendor/vaapi/` 在 `.gitignore`（不提交二进制）。当前这套直接从 **v0065 的
+  发布包**取：`DuplicateCleaner-1.1.0-0065.spk` → `package.tgz` → `lib/vaapi/*`；或从任意
+  已装 Emby/CodecPack 的机器复制同名文件。**不要用 Debian bookworm 的包**；要换发行版就换
+  bullseye（glibc 2.31）或更老的，换完必须过上面那道闸门。
+- **不能整个塞 Emby 的 lib 目录**：`/volume1/@appstore/EmbyServer/lib` 里有旧 `libc.so.6`，
+  会让 FFmpeg 报 `GLIBC_2.28 not found`；只取需要的 vaapi 库。
+- 运行时由 `dupcleaner/hwaccel.py` 拼 `LIBVA_DRIVER_NAME` / `LIBVA_DRIVERS_PATH` /
+  `LD_LIBRARY_PATH`，套件用户已在 `videodriver` 组里（`spk/conf/privilege` 的
+  `join-groupname`）。
+- **缺件或加载失败不会让转换失败**：探测会实跑一次最小 `init_hw_device`，失败就
+  `available=false` 并给出原因；硬件预设真跑挂了还会自动换同容器 CPU 预设重跑并标
+  `hw_fallback`。v0073 起转换页把**原因文字**显示出来，并提供「重新探测硬件」按钮
+  （`GET /api/convert/capabilities?refresh=1`）——此前探测结果在进程内缓存终身，
+  补了库或改了权限不重启套件根本看不出来。
+- **忘了补 `vendor/vaapi/` 会怎样**：构建不会失败，但体检 `SPK-VAAPI-BUNDLE` 会 FAIL，
+  包只有 ~85 MB（补齐约 **99.5 MB**）。看到「包变小了几 MB」就是忘补运行库。
 - x86_64 的 FFmpeg 8.1 归档（约 146 MB）从
   `https://github.com/BtbN/FFmpeg-Builds/releases`（`ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz`）
   解出 `bin/ffmpeg`，放到 `vendor/ffmpeg/ffmpeg-x86_64`；国内可用 npmmirror/gh-proxy 镜像。
-
-其他安全收敛：
-
-- 只暴露经过 DSM 管理员认证的 Web 会话；
-- 路径白名单（共享文件夹根）+ 系统目录黑名单；
-- 扫描/删除均不跟随 symlink；
-- 删除前完整重校验 + 两次确认 + 服务端 `confirm=DELETE`；
-- 默认回收站而非永久删除；
-- 审计日志。
-
-如只需扫描、不允许删除：只授予“读取”即可（删除计划会因写入失败被跳过）。
-
-> 从早期 root 版本升级时，旧数据目录可能仍属 root。若启动日志提示“数据目录不可写”，
-> 以管理员 SSH 执行：
-> `sudo chown -R duplicatecleaner:duplicatecleaner /var/packages/DuplicateCleaner/var`
-> 然后重启套件。
 
 ## 7. 可选：启用内置 HTTPS
 
@@ -365,8 +344,8 @@ python build/build_spk.py --scheme https
 - 无论是否签名，安装前都应校验 `dist/*.spk.sha256`：
 
 ```powershell
-Get-FileHash dist\DuplicateCleaner-1.1.0-0072.spk -Algorithm SHA256
-Get-Content dist\DuplicateCleaner-1.1.0-0072.spk.sha256
+Get-FileHash dist\DuplicateCleaner-1.1.0-0073.spk -Algorithm SHA256
+Get-Content dist\DuplicateCleaner-1.1.0-0073.spk.sha256
 ```
 
 ## 10. 升级与卸载

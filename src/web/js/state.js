@@ -271,7 +271,7 @@ export var IDS = ('loginView loginForm loginUsername loginPassword loginOtp logi
   'setDownloadOffpeakEnd setDownloadOffpeakEndError ' +
   'setDownloadOffpeakRate setDownloadOffpeakRateError ' +
   'setDownloadNameTemplate setDownloadNameTemplateError ' +
-  'view-convert convertHeading convertPageStatusBadge convertDirPath ' +
+  'view-convert convertHeading convertPageStatusBadge convertHwBox convertHwStatus convertHwProbe convertDirPath ' +
   'convertDirPickBtn convertEnumerateBtn convertRecursive ' +
   'convertExtPicker convertExtHint convertExtAllBtn ' +
   'convertExtNoneBtn convertExtVideoBtn convertExtAudioBtn ' +

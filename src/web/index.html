@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <meta name="referrer" content="same-origin">
 <title>重复文件清理与影音工具 · Duplicate Cleaner &amp; Media Toolkit</title>
-<link rel="icon" href="./assets/favicon.svg?v=1.1.0-0072" type="image/svg+xml">
-<link rel="stylesheet" href="./styles.css?v=1.1.0-0072">
+<link rel="icon" href="./assets/favicon.svg?v=1.1.0-0073" type="image/svg+xml">
+<link rel="stylesheet" href="./styles.css?v=1.1.0-0073">
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
@@ -1241,6 +1241,11 @@
         </div>
         <span class="badge badge-gray" id="convertPageStatusBadge">检测中…</span>
       </div>
+      <!-- v0073：核显硬编状态与重新探测（文字全部来自 /api/convert/capabilities 的 hardware） -->
+      <div class="convert-hw" id="convertHwBox" hidden>
+        <span class="muted convert-hw-status" id="convertHwStatus"></span>
+        <button type="button" class="btn btn-link btn-sm" id="convertHwProbe">重新探测硬件</button>
+      </div>
 
       <section class="card" aria-labelledby="convertSourceHeading">
         <div class="card-head">
@@ -2135,6 +2140,6 @@
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 10.8v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="7.6" r="1.05" fill="currentColor"/></symbol>
 </svg>
 
-<script type="module" src="./app.js?v=1.1.0-0072"></script>
+<script type="module" src="./app.js?v=1.1.0-0073"></script>
 </body>
 </html>

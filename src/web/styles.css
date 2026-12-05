@@ -2712,3 +2712,12 @@ input.crawl-tune-input { flex: 0 0 96px; width: 96px; }
 @media (max-width: 720px) {
   input.crawl-tune-input { flex: 0 0 80px; width: 80px; }
 }
+
+/* v0073：转换页核显硬编状态行（可用/不可用 + 重新探测按钮） */
+.convert-hw { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
+.convert-hw-status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convert-hw .btn { flex: 0 0 auto; }
+@media (max-width: 720px) {
+  .convert-hw { margin-bottom: 10px; }
+  .convert-hw-status { white-space: normal; }
+}

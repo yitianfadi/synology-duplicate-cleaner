@@ -254,7 +254,7 @@ CREATE INDEX idx_convert_jobs_status ON convert_jobs(status, created_epoch);
 - 验收：MP4→MKV copy 秒级且时长一致；AVI→MP4 H.264 可播放；MKV→MP3 可播放；
   取消 2 秒内生效且不留 `.dcpart`；重启后队列恢复；设置保存不 400。
 
-## 14. 硬件编解码（v0065）
+## 14. 硬件编解码（v0065；v0073 补库基线与诊断）
 
 ### 14.1 能力与门槛
 
@@ -283,8 +283,10 @@ CREATE INDEX idx_convert_jobs_status ON convert_jobs(status, created_epoch);
 ### 14.3 探测与回退
 
 - `dupcleaner/hwaccel.py`：设备 → 驱动（iHD 优先，缺 `libigdgmm.so.12` 退 i965）→
-  环境变量；带缓存与 `reset_cache()`。`FFmpegTool.probe_vaapi()` 跑一次最小
-  `-init_hw_device vaapi[:dev]` 确认可用（缓存）。
+  环境变量。`FFmpegTool.probe_vaapi()` 跑一次最小 `-init_hw_device vaapi[:dev]`
+  确认可用。**两处结果都在进程内缓存，且 v0072 及以前生产代码从不调 `reset_cache()`**
+  ——补库、改权限、换驱动之后不重启套件永远看不到变化；v0073 起由
+  `capabilities(refresh=True)` / `?refresh=1` 显式清缓存重探（见 §14.5）。
 - `GET /api/convert/capabilities` 新增 `hardware: {available, device, driver,
   drivers_path, libs_path, reason, mode, encoders, codecs}`；硬件预设不可用时
   `available=false` + `reason`。
@@ -296,5 +298,35 @@ CREATE INDEX idx_convert_jobs_status ON convert_jobs(status, created_epoch);
 - 单元 `tests/test_v0065_convert_hw.py`（15 例）：参数金标（全 GPU / 软解硬编 /
   缩放 / CQP / 无 `-pix_fmt`）、预设置灰、探测与环境变量、CPU 回退；
 - 静态 `BE-CONVERT-HWACCEL` / `BE-CONVERT-HW-PRESETS` / `SPK-PRIVILEGE-VIDEODRIVER` /
-  `SPK-FFMPEG-VAAPI` / `SPK-VAAPI-BUNDLE` / `FE-CONVERT-HW`；
+  `SPK-FFMPEG-VAAPI` / `SPK-VAAPI-BUNDLE` / `SPK-VAAPI-GLIBC` / `FE-CONVERT-HW`；
 - e2e `CV-21`：无核显环境下硬件预设置灰并给出原因。
+
+### 14.5 库基线与诊断（v0073）
+
+- **随包库必须低基线**：DSM 7 的 glibc 落在 `[2.28, 2.34)`（内置 ffmpeg 8.1 只要求
+  `GLIBC_2.28` 且能在 NAS 上跑）。Debian **bookworm** 的 libva / libva-drm / gmmlib / iHD
+  要求 `GLIBC_2.34` → 在 DSM 上 `dlopen` 失败 → 探测报「VAAPI 初始化失败」→ 硬件预设置灰、
+  选硬编直接 `HWACCEL_UNAVAILABLE`。**v0071（包里没库）与 v0072（库太新）都表现为
+  「转换没用上 GPU 加速」**。v0073 换回 v0065–v0069 那套：libva 2.22 / libva-drm /
+  gmmlib 22.x / iHD 25.2.4（57be52df5），门槛 2.14–2.17，DS920+ 实测可用。
+- **双向闸门**：`build/build_spk.py:check_vaapi_glibc()` 打包时量 `lib/vaapi/*` 的最高
+  `GLIBC_x.y`，**必需件**（libva.so.2 / libva-drm.so.2 / libigdgmm.so.12 /
+  dri/iHD_drv_video.so）高于 `VAAPI_GLIBC_CEILING`（2.31）就 `SystemExit` 拒绝打包；
+  **兜底件**（i965、libdrm 一族）超标只警告。`qa/static_checks.py:SPK-VAAPI-GLIBC`
+  对产物复核，上限从 build_spk.py 正则读取（单一来源）。没有 `readelf` 时记 UNVERIFIED。
+- **不要再随包 libdrm / libdrm_intel / libpciaccess / libigfxcmrt**：DSM 自带可用的
+  `libdrm.so.2`（v0065 没带也能跑），把高基线版本前置到 `LD_LIBRARY_PATH` 反而可能挤掉它。
+- **i965 兜底件的真实状态**：那份库门槛 2.34 且依赖宿主 `libdrm_intel.so.1`，在 DSM 上
+  基本加载不了；`_pick_driver` 是 iHD → i965 顺序，有 iHD 就不会碰它。Gen8/Gen9 机型
+  想要硬编得另找低基线 i965 并连 `libdrm_intel` 一起补、一起过闸门。
+- **强制重新探测**：`GET /api/convert/capabilities?refresh=1`（`1|true|yes|on` 为真，
+  大小写不敏感，其它值与缺省为假）→ 先 `hwaccel.reset_cache()` + 清 `FFmpegTool` 的
+  VAAPI 探测缓存，再走原逻辑；**响应结构与权限不变**，`hardware` 块字段一个不增不减。
+- **界面要把原因说出来**：转换页顶部硬件状态行——可用显示「核显硬编：`<driver>` ·
+  `<device>`」，不可用显示「核显硬编不可用：`<reason 原文>`」（完整原文进 `title` 属性），
+  `mode=off` 直接用后端 reason；旁边「重新探测硬件」按钮调 `?refresh=1` 并在探测期间禁用。
+  驱动名、设备路径、原因**全部来自后端**，前端不写死。下拉里不可用的硬件预设仍标
+  「（不可用）」（原因在状态行给，避免撑长下拉项）。
+- 测试：`tests/test_v0073_hw_probe_refresh.py`（默认走缓存不重探 / refresh 真重探 /
+  设备不可用时也能重跑 / 路由 refresh 取值口径 / `hardware` 字段集合不变）+
+  前端离线冒烟（三种 `hardware` 响应、换 driver 与 reason 验证不写死）。

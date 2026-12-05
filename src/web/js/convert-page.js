@@ -114,6 +114,7 @@ async function loadCapabilities() {
     fillPresetOptions();
     fillDefaults();
     renderCapabilityBadge();
+    renderHardwareStatus();
   } catch (err) {
     cs.lastError = errorMessage(err, '读取转换能力失败。');
     renderError(cs.lastError);
@@ -149,6 +150,77 @@ function renderCapabilityBadge() {
        ? '当前不在空闲时段（' + caps.offpeak.start + '–' + caps.offpeak.end +
          '），任务会排队等待'
        : ''));
+}
+
+// ---------------------------------------------------------------------
+// v0073：核显硬编状态（「为什么没用上 GPU」要看得见）与强制重新探测。
+// 驱动名、设备路径、原因全部来自后端 hardware 块，前端一个都不写死。
+// ---------------------------------------------------------------------
+function hardwareInfo() {
+  var caps = convertState().caps;
+  return (caps && caps.hardware) || null;
+}
+
+function hardwareText(hw) {
+  if (!hw) { return ''; }
+  if (hw.mode === 'off') {
+    return '核显硬编：' + (hw.reason || '已在设置里关闭硬件加速');
+  }
+  if (hw.available) {
+    return '核显硬编：' + (hw.driver || '可用') +
+      (hw.device ? ' · ' + hw.device : '');
+  }
+  return '核显硬编不可用：' + (hw.reason || '原因未知');
+}
+
+function renderHardwareStatus() {
+  var hw = hardwareInfo();
+  if (!els.convertHwBox || !els.convertHwStatus) { return; }
+  if (!hw) {
+    setHidden(els.convertHwBox, true);
+    setText(els.convertHwStatus, '');
+    return;
+  }
+  var text = hardwareText(hw);
+  setText(els.convertHwStatus, text);
+  // 原因可能很长（ffmpeg 报错尾部）：CSS 负责省略号，完整原文放 title
+  els.convertHwStatus.title = text;
+  setHidden(els.convertHwBox, false);
+}
+
+var hwProbing = false;
+
+async function reprobeHardware() {
+  if (hwProbing) { return; }
+  var button = els.convertHwProbe;
+  hwProbing = true;
+  if (button) {
+    button.disabled = true;
+    setText(button, '探测中…');
+  }
+  try {
+    var caps = await api('/api/convert/capabilities?refresh=1', { timeout: 30000 });
+    var cs = convertState();
+    cs.caps = caps;
+    fillPresetOptions();
+    fillDefaults();
+    renderCapabilityBadge();
+    renderHardwareStatus();
+    var hw = caps.hardware || {};
+    if (hw.available) {
+      toast('已重新探测：核显硬编可用（' + (hw.driver || '') + '）', 'success');
+    } else {
+      toast('仍不可用：' + (hw.reason || '原因未知'), 'error', 9000);
+    }
+  } catch (err) {
+    toast(errorMessage(err, '重新探测硬件失败。'), 'error');
+  } finally {
+    hwProbing = false;
+    if (button) {
+      button.disabled = false;
+      setText(button, '重新探测硬件');
+    }
+  }
 }
 
 function fillPresetOptions() {
@@ -370,6 +442,10 @@ function updatePresetHint() {
     return;
   }
   var bits = [meta.hint || ''];
+  if (meta.hw && meta.available === false) {
+    // v0073：选中的硬件预设不可用时把原因也摊在这行（下拉项只标「（不可用）」）
+    bits.push('硬件加速不可用：' + (meta.reason || '原因未知'));
+  }
   if (meta.copy) {
     bits.push('仅换封装：不重新编码，秒级完成、画质不变');
   } else {
@@ -1128,6 +1204,10 @@ export function initConvertPage() {
   }
   if (els.convertPreset) {
     els.convertPreset.addEventListener('change', updatePresetHint);
+  }
+  if (els.convertHwProbe) {
+    // v0073：强制重新探测硬件（补了库、改了权限之后不必重启套件）
+    els.convertHwProbe.addEventListener('click', reprobeHardware);
   }
   if (els.convertOutputMode) {
     els.convertOutputMode.addEventListener('change', updateOutputModeUi);

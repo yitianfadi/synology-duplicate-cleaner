@@ -2771,6 +2771,84 @@ def check_dist():
                   "package.tgz 含 VAAPI 运行库与 iHD/i965 驱动（自包含）",
                   required_vaapi.issubset(pkg_names),
                   "missing=%s" % sorted(required_vaapi - pkg_names))
+            # v0073：随包 VAAPI 库的 glibc 门槛。DSM 7 的 glibc < 2.34（内置 ffmpeg
+            # 8.1 只要求 2.28 且能跑），库太新就 dlopen 失败 → VAAPI 永远不可用
+            # （v0071 缺库、v0072 用了 bookworm 的 2.34 库，两版都表现为「不用 GPU」）。
+            # 上限只认 build_spk.py 里的 VAAPI_GLIBC_CEILING，避免两处漂移。
+            ceiling_text = ""
+            try:
+                with open(os.path.join(REPO, "build", "build_spk.py"), "rb") as handle:
+                    hit = re.search(rb'VAAPI_GLIBC_CEILING\s*=\s*"([^"]+)"',
+                                    handle.read())
+                if hit:
+                    ceiling_text = hit.group(1).decode("ascii", "ignore")
+            except (IOError, OSError):
+                ceiling_text = ""
+
+            def _glibc_key(text):
+                return tuple(int(part) for part in text.split("."))
+
+            def _elf_glibc_floor(name):
+                member = pkg.getmember(name)
+                handle = pkg.extractfile(member)
+                if handle is None:
+                    return None
+                blob = handle.read()
+                probe = os.path.join(temp, "vaapi-glibc-probe")
+                if not os.path.isdir(probe):
+                    os.makedirs(probe)
+                target = os.path.join(probe, os.path.basename(name))
+                with open(target, "wb") as out:
+                    out.write(blob)
+                try:
+                    proc = subprocess.run(["readelf", "-V", target],
+                                          stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    return None
+                best = None
+                for token in re.findall(rb"GLIBC_(\d+(?:\.\d+)+)",
+                                        proc.stdout or b""):
+                    text = token.decode("ascii", "ignore")
+                    if best is None or _glibc_key(text) > _glibc_key(best):
+                        best = text
+                return best
+
+            must_load = {"lib/vaapi/libva.so.2", "lib/vaapi/libva-drm.so.2",
+                         "lib/vaapi/libigdgmm.so.12",
+                         "lib/vaapi/dri/iHD_drv_video.so"}
+            too_new, loose, floors = [], [], []
+            for name in sorted(pkg_names):
+                if not name.startswith("lib/vaapi/") or name.endswith(".txt"):
+                    continue
+                floor = _elf_glibc_floor(name)
+                if not floor:
+                    continue
+                floors.append("%s=GLIBC_%s" % (name, floor))
+                if not ceiling_text:
+                    continue
+                if _glibc_key(floor) <= _glibc_key(ceiling_text):
+                    continue
+                item = "%s 需要 GLIBC_%s" % (name, floor)
+                if name in must_load:
+                    too_new.append(item)
+                else:
+                    loose.append(item)
+            if not ceiling_text:
+                record("SPK-VAAPI-GLIBC",
+                       "package.tgz 的 VAAPI 库 glibc 门槛不高于 build_spk.py 上限",
+                       "UNVERIFIED", "build_spk.py 里没有 VAAPI_GLIBC_CEILING")
+            elif not shutil.which("readelf"):
+                record("SPK-VAAPI-GLIBC",
+                       "package.tgz 的 VAAPI 库 glibc 门槛不高于 build_spk.py 上限",
+                       "UNVERIFIED", "本机没有 readelf，量不了 ELF 版本需求")
+            else:
+                check("SPK-VAAPI-GLIBC",
+                      "package.tgz 的 VAAPI 库 glibc 门槛 ≤ %s（DSM 7 加载得了）"
+                      % ceiling_text,
+                      not too_new,
+                      "必需件超限=%s；兜底件超标（有 iHD 时不加载）=%s；实测=%s"
+                      % (too_new, loose, floors))
             ui_index = pkg.extractfile(pkg.getmember("ui/index.html")).read().decode(
                 "utf-8", "replace")
             check("SPK-PKG-UI-PLACEHOLDER", "打包后 ui/index.html 占位符已被替换",

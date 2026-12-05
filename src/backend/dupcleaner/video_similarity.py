@@ -1087,6 +1087,16 @@ class FFmpegTool(object):
             self._vaapi = dict(result)
         return dict(result)
 
+    def reset_vaapi_probe(self):
+        """v0073：清掉 VAAPI 探测缓存，让下一次 `probe_vaapi()` 真的重跑一遍。
+
+        探测结果（**包括失败结果**）默认在进程生命周期里只算一次；用户补了
+        libva 库 / 改了设备权限 / 换了驱动之后，不重启套件就看不到变化。
+        外部要走这个公开方法，不要从外面直接改 `_vaapi` 私有属性。
+        """
+        with self._lock:
+            self._vaapi = None
+
     def _run(self, args, timeout, stop_check=None, env_extra=None):
         command = list(self.resolve() or []) + list(args)
         if not command:

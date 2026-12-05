@@ -3,7 +3,7 @@
 """构建群晖 DSM 7 SPK 套件（跨平台，无需 DSM 工具链）。
 
 用法：
-    python build/build_spk.py                 # 默认 HTTP 后端，生成 dist/DuplicateCleaner-1.1.0-0072.spk
+    python build/build_spk.py                 # 默认 HTTP 后端，生成 dist/DuplicateCleaner-1.1.0-0073.spk
     python build/build_spk.py --scheme https  # 后端启用 TLS 时，让 DSM 入口跳转 https://nas:8787/
     python build/build_spk.py --no-icons      # 不重新生成图标（使用仓库内已生成 PNG）
 
@@ -25,6 +25,7 @@ import argparse
 import gzip
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "1.1.0-0072"
+VERSION = "1.1.0-0073"
 PKG_NAME = "DuplicateCleaner"
 SPK_FILENAME = "%s-%s.spk" % (PKG_NAME, VERSION)
 
@@ -139,12 +140,91 @@ def add_tree(tar: tarfile.TarFile, root: Path, top: str, exec_all: bool = False)
             add_tar_file(tar, p, arc, mode)
 
 
+# v0073：随包 VAAPI 库允许的**最高 glibc 符号版本**。DSM 7 的 glibc 落在
+# [2.28, 2.34)：内置 ffmpeg 8.1 只要求 GLIBC_2.28 且能在 NAS 上跑，而 Debian
+# bookworm 的 libva/iHD 要 GLIBC_2.34 → 运行时 dlopen 直接失败，VAAPI 永远不可用
+# （v0071 缺库、v0072 库太新，两版都表现为「转换不用 GPU」）。能用的是低基线构建
+# （v0065–v0069 那套实测门槛 2.14–2.17）。超过这个上限就在打包期拒绝，别等装完才发现。
+VAAPI_GLIBC_CEILING = "2.31"
+
+
+def _glibc_key(text: str):
+    """'2.31.4' → (2, 31, 4)，便于按数值比较版本。"""
+    return tuple(int(part) for part in text.split("."))
+
+
+def elf_glibc_floor(path):
+    """量一个 ELF 文件引用的最高 GLIBC 符号版本；量不到（没有 readelf）返回 None。
+
+    用 `readelf -V` 的 Verneed 段；解析不到任何 GLIBC_x.y 也返回 None（纯静态库等）。
+    """
+    try:
+        proc = subprocess.run(["readelf", "-V", str(path)],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    best = None
+    for token in re.findall(rb"GLIBC_(\d+(?:\.\d+)+)", proc.stdout or b""):
+        text = token.decode("ascii", "ignore")
+        if best is None or _glibc_key(text) > _glibc_key(best):
+            best = text
+    return best
+
+
+def check_vaapi_glibc(libdir):
+    """打包期闸门：lib/vaapi 下每个 ELF 的 glibc 门槛都不得高于 VAAPI_GLIBC_CEILING。
+
+    分两档：**必须加载的**（libva / libva-drm / libigdgmm / iHD 驱动）超标就拒绝打包
+    ——它们一加载不了 VAAPI 就废；**兜底件**（i965 老驱动、libdrm 一族）超标只警告，
+    因为 v0065 那套里 i965 本身就是 2.34 基线，而它在有 iHD 的机器上根本不会被加载
+    （`hwaccel._pick_driver` 的 iHD → i965 顺序），在 Gen9 老机型上又还缺 libdrm_intel。
+    """
+    if not shutil.which("readelf"):
+        print("[build] 警告：没有 readelf，跳过 VAAPI glibc 门槛检查（体检那边会记 UNVERIFIED）")
+        return
+    required = ("libva.so.2", "libva-drm.so.2", "libigdgmm.so.12",
+                "dri/iHD_drv_video.so")
+    ceiling = _glibc_key(VAAPI_GLIBC_CEILING)
+    bad, loose, floors = [], [], []
+    for path in sorted(Path(libdir).rglob("*")):
+        if not path.is_file() or path.suffix == ".txt":
+            continue
+        floor = elf_glibc_floor(path)
+        if not floor:
+            continue
+        name = str(path.relative_to(Path(libdir)))
+        floors.append("    %-28s GLIBC_%s" % (name, floor))
+        if _glibc_key(floor) <= ceiling:
+            continue
+        item = "%s 需要 GLIBC_%s" % (name, floor)
+        if name.replace(os.sep, "/") in required:
+            bad.append(item)
+        else:
+            loose.append(item)
+    print("[build] VAAPI 运行库 glibc 门槛（上限 %s）：\n%s"
+          % (VAAPI_GLIBC_CEILING, "\n".join(floors)))
+    if loose:
+        print("[build] 警告：兜底件超过上限，但有 iHD 时不会被加载，仅记录：\n  %s"
+              % "\n  ".join(loose))
+    if bad:
+        lines = ["[build] VAAPI 运行库的 glibc 门槛超过上限 %s，拒绝打包：" % VAAPI_GLIBC_CEILING]
+        lines.extend("  %s" % item for item in bad)
+        lines.append("这些库是 VAAPI 加载链上的必需件，在 DSM 7 上 dlopen 会失败")
+        lines.append("（VAAPI 不可用 → 转换退回 CPU，v0071/v0072 就是这么坏的）。")
+        lines.append("请换成低基线构建：v0065–v0069 发布包里那套（实测 2.14–2.17），")
+        lines.append("或 NAS 上 CodecPack / EmbyServer 自带的同名库；不要用 Debian bookworm 的包。")
+        raise SystemExit("\n".join(lines))
+    print("[build] VAAPI 运行库 glibc 门槛检查通过")
+
+
 def stage_vaapi(target: Path) -> None:
     """v0065：把 VAAPI 运行库与 Intel 驱动打进 target/lib/vaapi。
 
     BtbN 的静态 FFmpeg 对 libva 用「implib（运行时 dlopen）」，所以 libva.so.2
     必须随包提供；驱动目录同时作为 LIBVA_DRIVERS_PATH，避免依赖 NAS 上是否装了
     Emby/CodecPack。仅 x86_64 需要（aarch64 机型没有这些设备）。
+    v0073：拷完立刻过一道 glibc 门槛闸门（见 check_vaapi_glibc）。
     """
     srcdir = VAAPI_VENDOR
     if not srcdir.is_dir():
@@ -152,8 +232,10 @@ def stage_vaapi(target: Path) -> None:
     libdir = target / "lib" / "vaapi"
     dridir = libdir / "dri"
     dridir.mkdir(parents=True, exist_ok=True)
-    # 可选件：i965 老驱动那条路的运行时（libigfxcmrt / libdrm_intel / libpciaccess），
-    # 以及 libva-drm 硬依赖的 libdrm——DSM 上不一定有，缺了 VAAPI 就起不来。
+    # 可选件：i965 老驱动那条路的运行时（libigfxcmrt / libdrm_intel / libpciaccess）
+    # 与 libdrm。v0073 实测：DSM 7 自带可用的 libdrm.so.2（v0065 没带也能跑），
+    # 所以**默认不需要**随包；真要从别处补，必须是低基线构建——v0072 补的那批
+    # bookworm 库要 GLIBC_2.34，在 DSM 上加载不了，反而可能把系统那份挤掉。
     # 必备五件由 qa/static_checks.py 的 SPK-VAAPI-BUNDLE 把关，其余缺了只影响兜底。
     for name in ("libva.so.2", "libva-drm.so.2", "libigdgmm.so.12",
                  "libigfxcmrt.so.7", "libdrm.so.2", "libdrm_intel.so.1",
@@ -167,21 +249,29 @@ def stage_vaapi(target: Path) -> None:
             shutil.copy2(str(src), str(dridir / name))
     notices = [
         "DuplicateCleaner bundles VAAPI user-space libraries for x86_64:",
-        "  libva 2.17.0 + libva-drm (MIT, https://github.com/intel/libva)",
-        "  libigdgmm 22.3.3 (MIT, https://github.com/intel/gmmlib)",
-        "  iHD media driver 23.1.1 (MIT, https://github.com/intel/media-driver)",
-        "  i965 media driver 2.4.1 + libigfxcmrt 23.1.1 (MIT, legacy fallback)",
-        "  libdrm 2.4.114 + libdrm_intel + libpciaccess 0.17 (MIT/SGI-B-2.0)",
-        "Sources: Debian bookworm amd64 official packages (pool/main/**).",
-        "Still expected from the host: libc/libm/libstdc++/libgcc_s (and libz for",
-        "libpciaccess). If any is missing, or host glibc < 2.34, the libraries fail",
-        "to load: the runtime probe then reports VAAPI unavailable and conversions",
-        "fall back to CPU encoding instead of failing.",
-        "Used for hardware video decode/encode on Intel iGPUs (DSM packages:",
-        "CodecPack / EmbyServer ship compatible builds; see docs/SPK_PACKAGING.md).",
+        "  libva 2.22 + libva-drm (MIT, https://github.com/intel/libva)",
+        "  libigdgmm 22.x (MIT, https://github.com/intel/gmmlib)",
+        "  iHD media driver 25.2.4 (57be52df5) (MIT, intel/media-driver)",
+        "  i965 media driver (MIT, legacy fallback; also needs host libdrm_intel)",
+        "",
+        "These are LOW-BASELINE builds on purpose: the highest glibc symbol they",
+        "reference is 2.17 (libva-drm 2.2.5, libigdgmm 2.14, iHD 2.17). DSM 7",
+        "ships a glibc below 2.34, so newer builds fail to load: Debian bookworm",
+        "packages of the same libraries require GLIBC_2.34 and make VAAPI stay",
+        "unavailable (that is exactly what broke hardware transcoding in v0071",
+        "and v0072). build_spk.py refuses to package anything above glibc 2.31.",
+        "",
+        "Source: the same set shipped in 1.1.0-0065..0069 and verified on a",
+        "DS920+ (Gemini Lake, iHD). DSM's CodecPack / EmbyServer also ship",
+        "compatible builds. Expected from the host: libc/libm/libstdc++/",
+        "libgcc_s and libdrm.so.2 (DSM has it; v0065 worked without bundling it).",
+        "If a library cannot load, the runtime probe reports VAAPI unavailable",
+        "and conversions fall back to CPU encoding instead of failing.",
+        "See docs/SPK_PACKAGING.md section 6.1 for the full recipe.",
     ]
     (libdir / "README-VAAPI.txt").write_text(
         "\n".join(notices) + "\n", encoding="utf-8")
+    check_vaapi_glibc(libdir)
 
 
 def stage_ffmpeg(target: Path) -> None:
