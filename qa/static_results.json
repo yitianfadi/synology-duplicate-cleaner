@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-05T00:07:11+0800",
+  "generated_at": "2026-12-05T10:01:24+0800",
   "summary": {
-    "PASS": 268,
+    "PASS": 269,
     "FAIL": 0,
     "UNVERIFIED": 0
   },
@@ -28,7 +28,7 @@
       "id": "BE-FILE-COUNT",
       "name": "后端 Python 文件数",
       "status": "INFO",
-      "detail": "98"
+      "detail": "99"
     },
     {
       "id": "BE-SRC-HYGIENE",
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 1026 tests in 238.778s"
+      "detail": "Ran 1041 tests in 240.157s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1508,7 +1508,7 @@
     },
     {
       "id": "SPK-DIST",
-      "name": "构建产物存在（DuplicateCleaner-1.1.0-0072.spk）",
+      "name": "构建产物存在（DuplicateCleaner-1.1.0-0073.spk）",
       "status": "PASS",
       "detail": ""
     },
@@ -1520,7 +1520,7 @@
     },
     {
       "id": "SPK-VERSION",
-      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0072）一致",
+      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0073）一致",
       "status": "PASS",
       "detail": ""
     },
@@ -1575,6 +1575,12 @@
     {
       "id": "SPK-VAAPI-BUNDLE",
       "name": "package.tgz 含 VAAPI 运行库与 iHD/i965 驱动（自包含）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "SPK-VAAPI-GLIBC",
+      "name": "package.tgz 的 VAAPI 库 glibc 门槛 ≤ 2.31（DSM 7 加载得了）",
       "status": "PASS",
       "detail": ""
     },
