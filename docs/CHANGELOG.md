@@ -53,7 +53,7 @@
 - **新增「重新探测硬件」按钮**：此前探测结果在进程内缓存终身（`reset_cache()` 只有测试代码调用），补了库、改了权限、换了驱动**不重启套件永远看不到变化**。现在点一下就走 `GET /api/convert/capabilities?refresh=1` 强制清两处缓存重探（响应结构与权限不变），探测期间按钮禁用，完成后给一行提示。
 - **用不用 GPU 首先看你选了哪个预设**：硬件编码是三个独立预设（label 带「（硬件，快）」），而**默认预设是 CPU 的「MP4 · H.264 + AAC」**，硬件项还排在视频下拉的最后三个——不主动选、不滚到底，就永远是 `libx264` 软编。这条也写进了功能索引与转换契约 §14.5。
 - **已知限制**：i965 兜底驱动那份库门槛 2.34 且依赖宿主 `libdrm_intel.so.1`，在 DSM 上基本加载不了；有 iHD 的机型不受影响（iHD 优先，永远不会碰它）。Gen8/Gen9 老机型要硬编，得另找低基线 i965 并连 `libdrm_intel` 一起补、一起过闸门。
-- 验证：新增 `test_v0073_hw_probe_refresh`（15 例：默认走缓存不重探 / refresh 真重探 / 设备不可用时也能重跑 / 路由 refresh 取值口径 / `hardware` 字段集合不变）+ 前端离线冒烟 16 条（三种 hardware 响应、换 driver 与 reason 验证不写死、请求失败不卡死按钮）；后端套件 **1041 例全过**；静态体检 **269 PASS / 0 FAIL / 0 UNVERIFIED**；前端模块自检 37/37。产物 `dist/DuplicateCleaner-1.1.0-0073.spk`（99,645,440 B / 97310 KB），SHA256 `ff9f8add7af456612d11c25772e8aafaad51feb51532286de9fa14fc05e535fb`。
+- 验证：新增 `test_v0073_hw_probe_refresh`（15 例：默认走缓存不重探 / refresh 真重探 / 设备不可用时也能重跑 / 路由 refresh 取值口径 / `hardware` 字段集合不变）+ 前端离线冒烟 16 条（三种 hardware 响应、换 driver 与 reason 验证不写死、请求失败不卡死按钮）；后端套件 **1041 例全过**；静态体检 **271 PASS / 0 FAIL / 0 UNVERIFIED**（含新增的 `DOC-NO-SITE-LITERAL` / `TEST-NO-SITE-LITERAL` 两条卫生闸门）；前端模块自检 37/37。发布前另做了一轮「代码与文档去敏感信息」整改：产品代码注释、文档、测试夹具里的真实分类名 / 条目编号 / 站名片段 / 本机个人目录全部中性化，未推送的历史提交也一并改写，因此产物校验值以整改后重打的那版为准。产物 `dist/DuplicateCleaner-1.1.0-0073.spk`（99,645,440 B / 97310 KB），SHA256 `5c5652544d9fd8d86d8763e2ffbb318fb1feb8f70e46bd59f788ae1baac128eb`。
 
 ## 1.1.0-0072（2026-12-04）
 
