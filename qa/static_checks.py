@@ -2353,42 +2353,65 @@ SITE_URL_ALLOW_HOSTS = (
     u"127.0.0.1",
 )
 SITE_BANNED_TOKENS = (u"vodtype", u"voddetail", u"vodplay", u"1pondo")
+# v0073：真实内容词也不许进仓库——分类名、条目番号、站名片段这类东西一旦写进
+# 文档或测试夹具，等于把「在用哪家站」摆在公开仓库里。产品代码、文档、测试三处
+# 同扫（本文件的签名表本身除外，否则没法拦）。
+SITE_CONTENT_TOKENS = (u"无码", u"番号", u"番番", u"IPZ-", u"主人公")
+SITE_ALL_TOKENS = SITE_BANNED_TOKENS + SITE_CONTENT_TOKENS
 _SITE_URL_RE = re.compile(r"https?://[^\s\"'<>()，。；、]*", re.IGNORECASE)
 _SITE_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*$")
 
 
-def _site_literal_offenders(root, suffixes):
-    """扫出目录里出现的具体网址与站点专有词，返回「相对路径:行号 词」列表。
-
-    只写协议头的字面量（`"https://"` 这种前缀判断）、以及 host 不是正常域名/
-    IP 的（例如占位用的 `https://…`）都不算违规。
-    """
+def _literal_offenders_for(paths, tokens, check_urls=True):
+    """在给定文件列表里扫站点专有词/内容词；`check_urls` 时一并扫具体网址。"""
     offenders = []
-    for path in walk_files(root, suffixes):
+    for path in paths:
         rel = os.path.relpath(path, REPO).replace(os.sep, "/")
         try:
             text = read(path)
         except (OSError, UnicodeError):
             continue
         for number, line in enumerate(text.splitlines(), 1):
-            for match in _SITE_URL_RE.finditer(line):
-                value = match.group(0)
-                rest = value[value.find("//") + 2:]
-                host = re.split(r"[/:?#]", rest, 1)[0].lower()
-                if not host or not _SITE_HOST_RE.match(host):
-                    continue
-                if host in SITE_URL_ALLOW_HOSTS:
-                    continue
-                offenders.append("%s:%d %s" % (rel, number, value))
+            if check_urls:
+                for match in _SITE_URL_RE.finditer(line):
+                    value = match.group(0)
+                    rest = value[value.find("//") + 2:]
+                    host = re.split(r"[/:?#]", rest, 1)[0].lower()
+                    if not host or not _SITE_HOST_RE.match(host):
+                        continue
+                    if host in SITE_URL_ALLOW_HOSTS:
+                        continue
+                    offenders.append("%s:%d %s" % (rel, number, value))
             lowered = line.lower()
-            for token in SITE_BANNED_TOKENS:
+            for token in tokens:
                 if token in lowered:
                     offenders.append("%s:%d %s" % (rel, number, token))
     return offenders
 
 
+def _site_literal_offenders(root, suffixes, tokens=None):
+    """扫一个目录（产品代码口径：具体网址 + 专有词 + 内容词）。"""
+    return _literal_offenders_for(walk_files(root, suffixes),
+                                  tokens or SITE_ALL_TOKENS, check_urls=True)
+
+
+def _doc_files():
+    """文档口径：`docs/*.md` + 根 README + 追溯表（只禁词，网址按发版决定保留）。"""
+    paths = []
+    docs_dir = os.path.join(REPO, "docs")
+    if os.path.isdir(docs_dir):
+        for name in sorted(os.listdir(docs_dir)):
+            if name.endswith(".md"):
+                paths.append(os.path.join(docs_dir, name))
+    for extra in (os.path.join(REPO, "README.md"),
+                  os.path.join(REPO, "qa", "TRACEABILITY.md")):
+        if os.path.isfile(extra):
+            paths.append(extra)
+    return paths
+
+
 def check_site_literals():
-    """产品代码（后端包 + 前端资源）不得出现具体站点信息。"""
+    """站点信息三处同扫：产品代码（网址+词）、文档（词）、测试夹具（词）。"""
     backend = _site_literal_offenders(
         os.path.join(REPO, "src", "backend", "dupcleaner"), {".py"})
     check("BE-NO-SITE-LITERAL",
@@ -2399,6 +2422,19 @@ def check_site_literals():
     check("FE-NO-SITE-LITERAL",
           "前端代码不含具体网址与站点专有词（示例统一用 example.com）",
           not web, "offenders=%s" % web[:8])
+    # v0073：文档与测试以前完全不在扫描范围，真实分类名、条目编号、
+    # 站名片段就这么溜进了 CHANGELOG / 契约 / 测试夹具；本文件的签名表自身除外。
+    docs = _literal_offenders_for(_doc_files(), SITE_ALL_TOKENS,
+                                  check_urls=False)
+    check("DOC-NO-SITE-LITERAL",
+          "文档不含站点专有词与真实内容词（仓库/第三方链接按发版决定保留）",
+          not docs, "offenders=%s" % docs[:8])
+    tests = _literal_offenders_for(
+        walk_files(os.path.join(REPO, "src", "backend", "tests"), {".py"}),
+        SITE_ALL_TOKENS, check_urls=False)
+    check("TEST-NO-SITE-LITERAL",
+          "测试夹具不含站点专有词与真实内容词（假站点也用中性目录名）",
+          not tests, "offenders=%s" % tests[:8])
 
 
 def check_spk_source():

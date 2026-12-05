@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-05T10:01:24+0800",
+  "generated_at": "2026-12-05T10:32:07+0800",
   "summary": {
-    "PASS": 269,
+    "PASS": 271,
     "FAIL": 0,
     "UNVERIFIED": 0
   },
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 1041 tests in 240.157s"
+      "detail": "Ran 1041 tests in 240.430s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1341,6 +1341,18 @@
     {
       "id": "FE-NO-SITE-LITERAL",
       "name": "前端代码不含具体网址与站点专有词（示例统一用 example.com）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "DOC-NO-SITE-LITERAL",
+      "name": "文档不含站点专有词与真实内容词（仓库/第三方链接按发版决定保留）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "TEST-NO-SITE-LITERAL",
+      "name": "测试夹具不含站点专有词与真实内容词（假站点也用中性目录名）",
       "status": "PASS",
       "detail": ""
     },

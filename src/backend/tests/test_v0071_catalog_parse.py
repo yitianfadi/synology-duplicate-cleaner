@@ -259,8 +259,8 @@ def nav_page():
     parts.append(u'<a href="https://park-ads.test/lp/">停放广告</a>')
     parts.append(u'<a href="https://nav.other.test/a/99.html">异域假分类</a>')
     return u"""<!DOCTYPE html>
-<html><head><title>版块71 - 示例站点</title></head><body>
-<h1 class="page-title">版块71</h1>
+<html><head><title>版块7 - 示例站点</title></head><body>
+<h1 class="page-title">版块7</h1>
 <div class="nav">{nav}</div>
 <div class="list">{items}</div>
 <div class="pag"><a href="/a/71-2.html">下一页</a></div>
@@ -309,7 +309,7 @@ class CategoryNavTest(unittest.TestCase):
         verdict = catalog.classify_page(nav_page(), LIST_URL)
         self.assertEqual(verdict[u"kind"], u"list")
         self.assertEqual(len(verdict[u"categories"]), 42)
-        self.assertEqual(verdict[u"category"], u"版块71")
+        self.assertEqual(verdict[u"category"], u"版块7")
         # 带 nav 的列表页不会被当成入口（classify 用的是严格版候选）
         self.assertEqual(verdict[u"entrances"], [])
 
@@ -320,7 +320,7 @@ class CategoryNavTest(unittest.TestCase):
 def bare_list_page(item_dir=u"/b", extra=u""):
     """模板改名的落地页：一个 ``video-unit`` 都没有，条目只能按形态认。"""
     nav = u"".join(u'<a href="/a/%d.html">%s</a>' % (index, u"版块%d" % index)
-                   for index in range(71, 80))
+                   for index in range(7, 16))
     items = u"".join(
         u'<div class="mod-item"><a href="{d}/{i}.html" target="_blank">'
         u'<div class="thumb"><img class="lazy" src="/s/lazy.png" '
@@ -328,8 +328,8 @@ def bare_list_page(item_dir=u"/b", extra=u""):
             d=item_dir, i=index, t=entities(u"片名%d" % index))
         for index in range(1, 6))
     return u"""<!DOCTYPE html>
-<html><head><title>版块71 - 示例站点</title></head><body>
-<h1 class="page-title">版块71</h1>
+<html><head><title>版块7 - 示例站点</title></head><body>
+<h1 class="page-title">版块7</h1>
 <div class="nav">{nav}</div>
 <div class="list">{items}</div>
 <a href="/c/900.html">孤零零一条不算条目</a>
@@ -375,7 +375,7 @@ class BareListPageTest(unittest.TestCase):
         self.assertEqual(verdict[u"kind"], u"list")
         self.assertEqual(len(verdict[u"items"]), 5)
         self.assertEqual(len(verdict[u"categories"]), 9)
-        self.assertEqual(verdict[u"category"], u"版块71")
+        self.assertEqual(verdict[u"category"], u"版块7")
 
     def test_stray_links_without_caption_are_not_items(self):
         """真条目之外那个「全是空锚文本」的目录不该混进来（实测残页就长这样）。"""
@@ -395,7 +395,7 @@ class BareListPageTest(unittest.TestCase):
         stray = u"".join(u'<a href="/website/detail/id/%d.html"></a>' % index
                          for index in (213, 215, 216))
         page = u"""<!DOCTYPE html>
-<html><head><title>版块71</title></head><body>
+<html><head><title>版块7</title></head><body>
 <div class="nav"><a href="/a/55.html">%s</a><a href="/a/63.html">%s</a></div>
 %s</body></html>""" % (entities(u"国产精品"), entities(u"华语AV"), stray)
         self.assertEqual(catalog.extract_items(page, LIST_URL), [])
@@ -521,7 +521,7 @@ class ClassifyPageTest(unittest.TestCase):
                 [u"categories", u"category", u"entrances", u"items", u"kind"])
 
     def test_zero_item_page_is_list(self):
-        html = (u'<h1>版块71</h1><a href="/a/71-2.html">2</a>'
+        html = (u'<h1>版块7</h1><a href="/a/71-2.html">2</a>'
                 u'<a href="/a/72.html">版块72</a>')
         verdict = catalog.classify_page(html, LIST_URL)
         self.assertEqual(verdict[u"kind"], u"list")

@@ -92,8 +92,8 @@ def play_page(title, media_url, item_id):
 <div class="player-box">
 <iframe id="iframe" src="/player/play.html"></iframe>
 <script type="text/javascript">var player_aaaa={{"flag":"play","encrypt":0,'
-'"link":"\\/detail\\/{item_id}.html","player_name":"ipz",'
-'"url":"{media_url}","from":"ipz","cod":1}};</script>
+'"link":"\\/detail\\/{item_id}.html","player_name":"demo",'
+'"url":"{media_url}","from":"demo","cod":1}};</script>
 </div></body></html>""".format(title=title, item_id=item_id,
                                 media_url=media_url.replace(u"/", u"\\/"))
 
@@ -107,7 +107,7 @@ def empty_play_page(item_id):
 
 def page_items(start, count):
     return [{u"id": str(start + index),
-             u"title": u"示例示例%d 第%d集" % (start + index, index + 1)}
+             u"title": u"示例条目 %d 第%d集" % (start + index, index + 1)}
             for index in range(count)]
 
 
@@ -383,8 +383,8 @@ class CatalogParseTest(unittest.TestCase):
         self.page_url = u"http://127.0.0.1:1/list/7.html"
         self.html = list_page(
             u"示例分类",
-            [{u"id": u"1002", u"title": u"示例条目标题 示例条目"},
-             {u"id": u"1001", u"title": u"【巨av 网】示例编号",
+            [{u"id": u"1002", u"title": u"示例条目标题 DEMO-001"},
+             {u"id": u"1001", u"title": u"【巨av 网】DEMO-001",
               u"attrs_first": True},
              {u"id": u"1000", u"title": u"从 alt 取标题",
               u"no_caption": True, u"cover": u"http://cdn.t/1000.png"},
@@ -396,8 +396,8 @@ class CatalogParseTest(unittest.TestCase):
         self.assertEqual([item["item_id"] for item in items],
                          [u"1002", u"1001", u"1000"])
         # 数字字符实体解码 + 去站点噪声，且保持文档顺序
-        self.assertEqual(items[0]["title"], u"示例条目标题 示例条目")
-        self.assertEqual(items[1]["title"], u"【巨av 网】示例编号")
+        self.assertEqual(items[0]["title"], u"示例条目标题 DEMO-001")
+        self.assertEqual(items[1]["title"], u"【巨av 网】DEMO-001")
         self.assertEqual(items[2]["title"], u"从 alt 取标题")
         for item in items[:2]:
             self.assertEqual(
@@ -468,9 +468,9 @@ class CatalogParseTest(unittest.TestCase):
             u"丝袜")
         self.assertEqual(
             catalog.extract_category(
-                u"<html><head><title>示例 中文字幕_示例站点</title></head>"
+                u"<html><head><title>示例分类 中文字幕_示例影视</title></head>"
                 u"<body></body></html>", self.page_url),
-            u"示例 中文字幕")
+            u"示例分类 中文字幕")
         self.assertEqual(
             catalog.extract_category(
                 u'<html><body><div class="breadcrumb"><a href="/">首页</a>'
@@ -481,7 +481,7 @@ class CatalogParseTest(unittest.TestCase):
                                                   self.page_url), u"")
 
     def test_resolve_media(self):
-        html = play_page(u"示例编号",
+        html = play_page(u"DEMO-001",
                          u"https://m3u8.t/20260920/acd5/index.m3u8",
                          u"1002")
         media = catalog.resolve_media(html, u"http://x/play/1002-1-1.html")

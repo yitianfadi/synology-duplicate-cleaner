@@ -103,7 +103,7 @@ _BREADCRUMB_NOISE = frozenset((
     u"尾页", u"正文", u"当前位置", u"您现在的位置", u"home", u"index",
     u"category", u"vod", u"video",
 ))
-# `<h1>` / `<title>` 尾部常挂站名（「示例分类 - 某某影视站」），先切掉再清洗
+# `<h1>` / `<title>` 尾部常挂站名（「示例分类 - 某某影视」），先切掉再清洗
 _TITLE_SEP_RE = re.compile(u"[_|｜丨]+|\\s*[-–—]\\s+|\\s+[-–—]\\s*")
 _SITE_HINT_RE = re.compile(
     u"(?:网|站|视频|影视|影院|映画|电影|频道|专区|资源|大全|在线|APP|app)$")
@@ -593,7 +593,7 @@ def _breadcrumb_tokens(block):
 def _category_from_heading(text):
     """从 `<h1>` / `<title>` 文本里取分类名：先切掉头尾的站名片段再清洗。
 
-    站点标题常见形态是「示例分类 - 某某影视站」，`clean_title` 会挑最长的一段
+    站点标题常见形态是「示例分类 - 某某影视」，`clean_title` 会挑最长的一段
     （那就是站名），所以这里先从尾部丢掉「××网 / ××视频」这类片段。
     """
     plain = _plain_text(text)
@@ -618,7 +618,7 @@ _NAV_ANCHOR_RE = re.compile(
 _PAGE_SUFFIX_RE = re.compile(r"-\d+(?=\.?[a-z]*$)")
 _SEO_PAGE_RE = re.compile(r"第\s*\d+\s*[页集部话回]")
 # 实测这类站点没有 <h1>、也没有面包屑，只有 SEO 长标题：
-#   最新好看的示例分类-最新示例分类-经典示例分类-最新示例分类推荐-第1页 - 站名…
+#   示例分类-示例分类-经典示例分类-最新示例分类推荐-第1页 - 站名…
 _SEO_JUNK_TOKENS = (u"最新", u"经典", u"推荐", u"热门", u"大全", u"排行",
                     u"榜单", u"更新", u"更多", u"在线", u"观看", u"免费",
                     u"网站", u"影片", u"视频", u"综艺", u"电视剧", u"电影")
@@ -641,7 +641,7 @@ def _page_key_text(key):
 
 
 def _nav_category(text, page_url):
-    """导航里「指向本页」的那条锚文本就是分类名（实测「示例分类」）。
+    """导航里「指向本页」的那条锚文本就是分类名（真站实测到的分类名（具体值不写进代码））。
 
     两个坑（都实测踩过）：分页条里的 ``71-2.html`` 归一后也等于本页，锚文本
     只是页码「2」；当前页在分页条里也常写成 ``71.html`` + 文本「1」。所以
@@ -689,7 +689,7 @@ def _category_from_seo(raw):
 
 
 def extract_category(page_html, page_url=u""):
-    """当前分类名（实测「示例分类」）。
+    """当前分类名（真站实测到的分类名（具体值不写进代码））。
 
     取法依次是：导航里指向本页的链接 → `<h1>` → 面包屑 → `<title>`。
     真站上前三者都不存在，只剩 SEO 长标题，所以标题这条要走

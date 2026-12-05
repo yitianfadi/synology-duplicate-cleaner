@@ -12,3 +12,6 @@ Thumbs.db
 vendor/ffmpeg/
 # v0065：VAAPI 运行库与 Intel 驱动（见 docs/SPK_PACKAGING.md §6.1）
 vendor/vaapi/
+
+# v0073 卫生：探针脚本里带着真站地址作为默认值，绝不入库
+_probe/

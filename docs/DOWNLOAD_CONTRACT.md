@@ -423,17 +423,17 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 
 `catalog.extract_items(page_html, page_url)`：
 
-1. 优先取 class 里带 `video-unit` 的 `<a>`（实测的苹果CMS 模板）；没有就退到所有指向 `/detail/<id>.html` 的 `<a>`；
+1. 优先取 class 里带 `video-unit` 的 `<a>`（实测的苹果CMS 模板）；没有就退到所有指向 `<详情目录>/<编号>.html` 的 `<a>`；
 2. `item_id` 取地址里的数字段，重复 `item_id` **只留第一次出现**（翻页重叠、页面重复推荐都靠它兜住）；
 3. 标题按 `div.video-unit__caption` → `img[alt]` → `a[title]` → 锚点文本 的顺序取，再走 `pageparse.clean_title`（十进制数字字符实体、`&nbsp;` 之类都在这里还原）；
 4. 封面取 `img[data-src]`，没有再取 `src`，一律 `urljoin` 成绝对地址；
-5. 顺带给出 `detail_url`（详情页）与 `play_url`（`/play/<id>-1-1.html`，实测的播放页形态），前端要单条重试就用它。
+5. 顺带给出 `detail_url`（详情页）与 `play_url`（`/<播放目录>/<编号>-1-1.html`，实测的播放页形态），前端要单条重试就用它。
 
 **顺序就是页面上的顺序**，不做二次排序；没有可用条目就回空数组。
 
 ### 19.3 翻页与停止条件
 
-`catalog.next_page_url(url)` 只按**文件名**推下一页：`.../71-2.html` → `.../71-3.html`，没有页号就补 `-2`（`.../71.html` → `.../71-2.html`），查询串保留、锚点丢掉；不是 `http(s)`、路径不以 `.html` 结尾就回空。
+`catalog.next_page_url(url)` 只按**文件名**推下一页：`.../<编号>-2.html` → `.../<编号}-3.html`，没有页号就补 `-2`（`.../71.html` → `.../71-2.html`），查询串保留、锚点丢掉；不是 `http(s)`、路径不以 `.html` 结尾就回空。
 
 不看页面上的「下一页」链接——实测分页导航只标到第 5 页，而分类实际有 11 页以上，信它反而少拿。
 
@@ -468,10 +468,10 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
   "resolved": 3, "unresolved": 1,
   "items": [{
     "item_id": "1001", "title": "示例条目标题",
-    "detail_url": "http://…/detail/1001.html",
-    "play_url": "http://…/play/1001-1-1.html",
-    "cover_url": "http://…/upload/1001.png",
-    "media_url": "http://…/media/1001/index.m3u8",
+    "detail_url": "http://…/<详情目录>/1001.html",
+    "play_url": "http://…/<播放目录>/1001-1-1.html",
+    "cover_url": "http://…/<封面目录>/1001.png",
+    "media_url": "http://…/<媒体目录>/1001/index.m3u8",
     "kind": "hls", "error": ""
   }]
 }

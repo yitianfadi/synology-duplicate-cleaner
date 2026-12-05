@@ -24,7 +24,7 @@
 | 下载（直链 / m3u8 / DASH） | 下载 / download / HLS / m3u8 / DASH / mpd / AES-128 / 合并 MP4 | [§5](#5-下载中心) · [DOWNLOAD_CONTRACT](DOWNLOAD_CONTRACT.md) |
 | 网页解析 / cURL | 解析 / parse / 播放网页 / cURL / 防盗链 / referer / cookie | [§5.4](#54-播放网页解析与登录态) |
 | 订阅下载 | 订阅 / RSS / Atom / 自动下载 / seen | [§5.5](#55-订阅下载) |
-| 列表页批量导入 / 组级串行 | 列表页 / 导入 / 分类页 / list / 苹果CMS / serial / 一次一个 | [§5.7](#57-列表页批量导入与组级串行) · [DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md) |
+| 列表页批量导入 / 组级串行 | 列表页 / 导入 / 分类页 / 苹果CMS / serial / 一次一个 | [§5.7](#57-列表页批量导入与组级串行) · [DOWNLOAD_CONTRACT §19](DOWNLOAD_CONTRACT.md) |
 | 整站后台采集 / 全部分页 | 整站 / 全站 / 后台采集 / 采集任务 / crawl / 分类枚举 / 入口页 / 全部分页 / 不限页数 / 同域 / 进度 / 取消 / 重启续跑 | [§5.8](#58-整站后台采集) · [DOWNLOAD_CONTRACT §20](DOWNLOAD_CONTRACT.md) |
 | 下载去重 / 自动重试 | 去重跳过 / skip existing / 自动重试 / 退避 / backoff / Retry-After | [§5.6](#56-下载去重与失败重试) |
 | 格式转换 | 转换 / convert / 换容器 / remux / 重编码 / transcode / VAAPI / 硬件编码 | [§6](#6-格式转换) · [CONVERT_CONTRACT](CONVERT_CONTRACT.md) |
@@ -184,7 +184,7 @@
 
 ### 5.7 列表页批量导入与组级串行
 
-**关键词**：列表页、导入、分类页、list、苹果CMS、MacCMS、批量导入、组级串行、serial、一次一个、串行下载。
+**关键词**：列表页、导入、分类页、苹果CMS、MacCMS、批量导入、组级串行、serial、一次一个、串行下载。
 
 - `POST /api/downloads/catalog`（`{url, max_pages≤50, max_items≤200, resolve}`）：解析苹果CMS / MacCMS 形态列表页的条目（标题 / 封面 / 详情 / 播放页），`resolve=true` 时逐条打开播放页取出 m3u8 或直链。停止原因：`empty_page` / `duplicate_page` / `no_next_page` / `max_items` / `max_pages` / `fetch_failed`；**翻页只认「本页 0 条目」「本页全是重复」**，不信分页导航页码。
 - 界面：下载页 →「导入列表页」→ 填地址、页数、条数（**默认 1 页 20 条**）→ 表格勾选（未取到地址的行置灰）→「加入下载」，组名默认用列表页分类名。
