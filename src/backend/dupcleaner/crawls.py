@@ -77,8 +77,11 @@ STATUS_RUNNING = "running"
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
+# v0075：用户手动暂停。**不是终态**（可以「继续」），也**不是活动态**
+# （调度器不会自己把它拉起来，重启后照样停在暂停）。
+STATUS_PAUSED = "paused"
 STATUSES = (STATUS_QUEUED, STATUS_RUNNING, STATUS_DONE, STATUS_FAILED,
-            STATUS_CANCELLED)
+            STATUS_CANCELLED, STATUS_PAUSED)
 FINAL_STATUSES = (STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED)
 ACTIVE_STATUSES = (STATUS_QUEUED, STATUS_RUNNING)
 
@@ -88,6 +91,7 @@ STATUS_LABELS = {
     STATUS_DONE: u"已完成",
     STATUS_FAILED: u"失败",
     STATUS_CANCELLED: u"已取消",
+    STATUS_PAUSED: u"已暂停",
 }
 
 # 步骤名 → 界面文案（progress.steps[].label）
@@ -378,6 +382,11 @@ class CrawlJob(object):
         self.updated_epoch = self.created_epoch
         self.progress = _new_progress(STATUS_QUEUED)
         self._cancel = threading.Event()
+        # v0075：用户暂停（区别于停机中断：暂停后重启仍停在暂停）
+        self._pause = threading.Event()
+        # v0075：任务被删掉了——_persist / _finish 看到就不落库，
+        # 免得在跑的线程收尾时把记录又写回去（删完复活）
+        self.deleted = False
         # v0074：停机中断（服务要停了）与「用户取消」是两回事——中断保留进度、
         # 回队列等重启接着跑；取消是终态，条目留着但任务不再跑。
         self._interrupt = threading.Event()
@@ -396,6 +405,17 @@ class CrawlJob(object):
 
     def request_cancel(self):
         self._cancel.set()
+        self._pause.clear()
+
+    def pause_requested(self):
+        return self._pause.is_set()
+
+    def request_pause(self):
+        """用户暂停：下一个检查点退出，进度留着，状态落 ``paused``。"""
+        self._pause.set()
+
+    def clear_pause(self):
+        self._pause.clear()
 
     def interrupt_requested(self):
         return self._interrupt.is_set()
@@ -529,6 +549,10 @@ class _JobCancelled(Exception):
 
 class _JobInterrupted(Exception):
     """服务停机打断（v0074）：跳出采集循环，但任务回队列等重启续跑。"""
+
+
+class _JobPaused(Exception):
+    """用户暂停（v0075）：跳出采集循环，状态落 ``paused``，等「继续」。"""
 
 
 def make_job_id():
@@ -812,7 +836,7 @@ class CatalogCrawlService(object):
         raise last or downloads.DownloadError("HTTP_STATUS", u"页面读取失败")
 
     def _sleep(self, job, seconds):
-        """限速睡眠：取消 / 停机都能立刻打断，不等满。"""
+        """限速睡眠：取消 / 暂停 / 停机都能立刻打断，不等满。"""
         if seconds <= 0:
             return
         deadline = time.time() + float(seconds)
@@ -823,6 +847,8 @@ class CatalogCrawlService(object):
                 return
             if self._stop.wait(min(0.2, remain)):
                 return
+            if job.pause_requested():
+                self._check_cancelled(job)
 
     # -- 一次执行的骨架 -------------------------------------------------
     def _execute(self, job):
@@ -1328,6 +1354,8 @@ class CatalogCrawlService(object):
         self._persist(job, force=force)
 
     def _persist(self, job, force=False):
+        if getattr(job, "deleted", False):
+            return
         now = time.time()
         gap = float(config.CRAWL_PROGRESS_FLUSH_SEC)
         if not force and now - getattr(job, "_last_persist", 0.0) < gap:
@@ -1343,6 +1371,8 @@ class CatalogCrawlService(object):
             self._persist(job)
 
     def _finish(self, job, status, message):
+        if getattr(job, "deleted", False):
+            return                      # 任务已删：别把记录写回去
         job.set_status(status)
         job.message = message
         job.progress["stopped_label"] = STOP_LABELS.get(
@@ -1358,6 +1388,8 @@ class CatalogCrawlService(object):
     def _check_cancelled(self, job):
         if job.cancel_requested():
             raise _JobCancelled()
+        if job.pause_requested():
+            raise _JobPaused()
         if job.interrupt_requested():
             raise _JobInterrupted()
 
@@ -1422,6 +1454,18 @@ class CatalogCrawlService(object):
         except _JobCancelled:
             job.progress["stopped_by"] = "cancelled"
             self._finish(job, STATUS_CANCELLED, u"已取消，已采到的条目保留")
+        except _JobPaused:
+            # v0075：用户暂停——进度留着，状态落 paused，等点「继续」。
+            # 不走 _finish，所以不算终态、也不会被历史清理删掉。
+            logger.info(u"采集任务 %s 已暂停（保留 %d 条）", job.job_id,
+                        int(job.progress.get("items_found") or 0))
+            job.set_status(STATUS_PAUSED)
+            job.progress["stopped_by"] = u"paused"
+            job.progress["stopped_label"] = u"已暂停"
+            job.progress["finished_epoch"] = None
+            job.message = u"已暂停，进度已保留"
+            job.updated_epoch = time.time()
+            self._persist(job, force=True)
         except _JobInterrupted:
             # v0074：服务停机（DSM 停套件 / 升级 / 重启）——不是取消：状态回排队、
             # 进度与已采条目都留着，重启后 _load_jobs 会重新排队接着跑。
@@ -1718,6 +1762,90 @@ class CatalogCrawlService(object):
             self._touch(job, force=True)
         return {"job": job.snapshot()}
 
+    def pause(self, user, job_id):
+        """暂停采集（v0075）：排队中的直接停住，在跑的下一个检查点退出。
+
+        已采条目与进度都留着；重启后**保持暂停**（不会自动接着跑）。
+        """
+        job = self._get(job_id)
+        if job.finished:
+            raise ApiError("CRAWL_FINISHED", u"任务已结束，无法暂停")
+        if job.status == STATUS_PAUSED:
+            return {"job": job.snapshot()}
+        if job.status == STATUS_QUEUED:
+            # 还没起跑：直接停住，不出队也不起线程
+            with self._lock:
+                if job_id in self._queue:
+                    self._queue.remove(job_id)
+            job.set_status(STATUS_PAUSED)
+            job.request_pause()
+            job.progress["stopped_by"] = u"paused"
+            job.progress["stopped_label"] = u"已暂停"
+            job.message = u"已暂停，进度已保留"
+            job.updated_epoch = time.time()
+            self._persist(job, force=True)
+            return {"job": job.snapshot()}
+        job.request_pause()
+        job.message = u"正在暂停…"
+        job.progress["status"] = u"pausing"
+        self._touch(job, force=True)
+        return {"job": job.snapshot()}
+
+    def resume(self, user, job_id):
+        """继续采集（v0075）：回 ``queued`` 重新排队，从断点那一页接着翻。"""
+        job = self._get(job_id)
+        if job.status != STATUS_PAUSED:
+            raise ApiError("CRAWL_NOT_PAUSED",
+                           u"只有已暂停的任务能继续（当前状态：%s）"
+                           % STATUS_LABELS.get(job.status, job.status))
+        job.clear_pause()
+        job.set_status(STATUS_QUEUED)
+        job.progress["stopped_by"] = u""
+        job.progress["stopped_label"] = u""
+        job.progress["finished_epoch"] = None
+        job.message = u"继续采集"
+        job.updated_epoch = time.time()
+        with self._lock:
+            if job_id not in self._queue:
+                self._queue.append(job_id)
+        self._persist(job, force=True)
+        return {"job": job.snapshot()}
+
+    def delete(self, user, job_id):
+        """删除采集任务，**连同已采的条目一起删**（v0075）。
+
+        在跑的 / 排队的也能删：先取消（排队中的直接出队），再打 ``deleted``
+        标记把落库通道关掉，最后从内存与库里一起清掉。标记是为了兜住一个竞态：
+        采集线程要到下一个检查点才退出，它收尾时的 ``_persist`` / ``_finish``
+        看到 ``deleted`` 就不再写库，否则删完的任务会被写回去「复活」。
+
+        已下载的内容不在这里管——那是下载组的事（``downloads.purge_group``）。
+        """
+        job = self._get(job_id)
+        was_active = not job.finished
+        if was_active:
+            job.clear_pause()
+            job.request_cancel()
+            job.progress["stopped_by"] = "cancelled"
+            if job.status == STATUS_QUEUED and job_id in self._queue:
+                with self._lock:
+                    if job_id in self._queue:
+                        self._queue.remove(job_id)
+        job.deleted = True
+        with self._lock:
+            self._jobs.pop(job_id, None)
+        try:
+            self.store.delete_crawl_job(job_id)
+        except Exception:
+            logger.exception(u"删除采集任务失败: %s", job_id)
+            raise ApiError("CRAWL_DELETE_FAILED", u"删除采集任务失败，请重试")
+        try:
+            self.store.audit("crawl_delete", user or u"",
+                             {"job_id": job_id, "cancelled": bool(was_active)})
+        except Exception:
+            logger.exception(u"写审计失败: %s", job_id)
+        return {"ok": True, "deleted": job_id, "cancelled": bool(was_active)}
+
     def import_groups(self, user, job_id, payload):
         """把采到的条目按分类交给 ``DownloadService.create()``，一个分类一个下载组。
 
@@ -1807,6 +1935,11 @@ class CatalogCrawlService(object):
                         "serial": serial,
                         "titles": dict((url, titles.get(url) or url)
                                       for url in chunk),
+                        # v0075：这个组是哪次采集的哪个分类导进来的——
+                        # 界面靠它显示来源，也靠它「删掉这个分类下载的内容」
+                        "source": {"crawl_job_id": job_id,
+                                   "category_key": key,
+                                   "category_name": name},
                     }) or {}
                 except ApiError as exc:
                     skipped.append({"category_key": key, "category_name": name,

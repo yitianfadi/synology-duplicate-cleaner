@@ -2925,7 +2925,7 @@ class DownloadService(object):
             group = self._create_group_locked(
                 payload.get("group_title") or u"",
                 options.get("output_dir") or u"",
-                cleaned, serial)
+                cleaned, serial, payload.get("source"))
             created = []
             for url in cleaned:
                 job = DownloadJob(make_job_id(), url, group_id=group["group_id"],
@@ -3472,7 +3472,25 @@ class DownloadService(object):
         return rows
 
     # -- 批量组 ---------------------------------------------------------
-    def _create_group_locked(self, title, output_dir, urls, serial=False):
+    @staticmethod
+    def _group_source(value):
+        """v0075：导入来源标记（哪次采集的哪个分类）。
+
+        只在「采集 → 按分类导入」这条路上有；手工提交下载没有来源，回 ``None``，
+        组记录里干脆不写这个键（老记录也就没有，界面按「无来源」显示）。
+        """
+        if not isinstance(value, dict):
+            return None
+        job_id = str(value.get("crawl_job_id") or u"").strip()[:64]
+        key = str(value.get("category_key") or u"").strip()[:512]
+        name = str(value.get("category_name") or u"").strip()[:120]
+        if not job_id and not key:
+            return None
+        return {"crawl_job_id": job_id, "category_key": key,
+                "category_name": name}
+
+    def _create_group_locked(self, title, output_dir, urls, serial=False,
+                             source=None):
         now = time.time()
         group = {
             "group_id": make_group_id(),
@@ -3486,6 +3504,10 @@ class DownloadService(object):
             "created_epoch": now,
             "updated_epoch": now,
         }
+        # v0075：来源标记（采集任务 + 分类）；没有就不写这个键
+        cleaned_source = self._group_source(source)
+        if cleaned_source:
+            group["source"] = cleaned_source
         return group
 
     def _save_group_locked(self, group):
@@ -3516,13 +3538,96 @@ class DownloadService(object):
             raise not_found(u"下载组不存在: %s" % group_id)
         return self._group_view(record)
 
-    def list_groups(self, limit=50):
+    def list_groups(self, limit=50, crawl_job_id=None, category_key=None):
+        """列下载组；可按「来源」过滤（v0075）。
+
+        ``crawl_job_id`` / ``category_key`` 对的是组记录里的 ``source``——只有
+        「采集 → 按分类导入」建出来的组才有这个标记，手工提交的组一律被过滤掉。
+        过滤在内存里做：组本来就存在 ``payload_json`` 里，量小（几十条），
+        不值得为它加列或改库结构。
+        """
         try:
             records = self.store.load_download_groups(limit=limit)
         except Exception:
             records = []
+        want_job = str(crawl_job_id or u"").strip()
+        want_key = str(category_key or u"").strip()
+        if want_job or want_key:
+            picked = []
+            for record in records:
+                source = record.get("source")
+                if not isinstance(source, dict):
+                    continue
+                if want_job and str(source.get("crawl_job_id") or u"") != want_job:
+                    continue
+                if want_key and str(source.get("category_key") or u"") != want_key:
+                    continue
+                picked.append(record)
+            records = picked
         return {"ok": True,
                 "groups": [self._group_view(record) for record in records]}
+
+    #: v0075：等一个「正在跑」的任务响应取消落地的上限（秒）
+    PURGE_CANCEL_WAIT_SEC = 15.0
+
+    def purge_group(self, group_id, delete_files=True):
+        """清空一个下载组（v0075）：取消未结束的任务 → 删任务记录 → 删已下载文件。
+
+        文件按用户拍板的口径**直接删、不进回收站**（采集导入动辄几百 GB，
+        进回收站等于空间没释放）；界面上的确认框必须写明「不可恢复」。
+
+        ``cancel()`` 对在跑的任务只是打标记，真正落地要等采集线程下一个检查点，
+        所以这里要等它变成终态再删（否则 ``delete()`` 会挡 DOWNLOAD_BUSY）。
+        等超时的那条记进 ``skipped``，不硬删。
+        """
+        record = self._group_locked(group_id)
+        if record is None:
+            raise not_found(u"下载组不存在: %s" % group_id)
+        cancelled = 0
+        deleted = 0
+        files = 0
+        freed = 0
+        skipped = []
+        for job_id in list(record.get("job_ids") or []):
+            job = self._jobs.get(job_id)
+            if job is None:
+                continue
+            size = int(getattr(job, "output_size", 0) or 0) \
+                or int(getattr(job, "bytes_done", 0) or 0)
+            if job.status not in FINAL_STATUSES:
+                try:
+                    self.cancel(job_id)
+                    cancelled += 1
+                except ApiError as exc:
+                    skipped.append({"job_id": job_id, "reason": exc.message})
+                    continue
+                if not self._wait_final(job_id):
+                    skipped.append({"job_id": job_id,
+                                    "reason": u"取消未落地，请重试"})
+                    continue
+            try:
+                result = self.delete(job_id, delete_files=bool(delete_files))
+            except ApiError as exc:
+                skipped.append({"job_id": job_id, "reason": exc.message})
+                continue
+            deleted += 1
+            if result.get("deleted_file"):
+                files += 1
+                freed += size
+        return {"ok": True, "group_id": group_id, "cancelled": cancelled,
+                "deleted": deleted, "files_removed": files,
+                "freed_bytes": freed, "skipped": skipped}
+
+    def _wait_final(self, job_id, timeout=None):
+        """等任务变成终态（取消落地）；超时回 False。"""
+        deadline = time.time() + float(
+            timeout if timeout is not None else self.PURGE_CANCEL_WAIT_SEC)
+        while time.time() < deadline:
+            job = self._jobs.get(job_id)
+            if job is None or job.status in FINAL_STATUSES:
+                return True
+            time.sleep(0.05)
+        return False
 
     def set_group_serial(self, group_id, enabled):
         """v0070：打开/关闭某个下载组的「串行」标记。

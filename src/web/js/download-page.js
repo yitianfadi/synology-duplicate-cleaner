@@ -140,10 +140,24 @@ function renderJobRow(job, group) {
     ? el('span', { className: 'badge badge-purple', text: '串行',
                    attrs: { title: '本组一次只下载一个视频' } })
     : null;
+  // v0075：来源标记——这个组是哪次采集的哪个分类导进来的
+  var groupSource = group && group.source && typeof group.source === 'object'
+    ? group.source : null;
+  var sourceBadge = null;
+  if (groupSource && (groupSource.category_name || groupSource.category_key)) {
+    sourceBadge = el('span', {
+      className: 'badge badge-blue download-row-source',
+      text: '采集分类：' + (groupSource.category_name
+                            || groupSource.category_key),
+      attrs: { title: '来自采集任务 ' + (groupSource.crawl_job_id || '未知')
+                      + '，可整组取消并删除已下载内容' }
+    });
+  }
   var info = el('div', { className: 'download-row-info' }, [
     el('div', { className: 'download-row-title' }, [
       jobBadge(job),
       el('span', { className: 'download-row-name', text: job.title || job.url || '未命名' }),
+      sourceBadge,
       serialBadge
     ]),
     el('div', { className: 'muted download-row-stage', text: stageText(job) }),
@@ -214,6 +228,13 @@ function renderJobRow(job, group) {
     actions.appendChild(actionButton('整组取消', 'btn-link btn-sm', function () {
       return groupAction(job.group_id, 'cancel');
     }));
+  }
+  // v0075：这个下载组是「采集 → 按分类导入」来的，就标出分类并给一键清理
+  var source = group && group.source && typeof group.source === 'object'
+    ? group.source : null;
+  if (source && (source.category_name || source.category_key)) {
+    actions.appendChild(actionButton('删除本组内容', 'btn-link btn-sm',
+      function () { confirmPurgeGroup(group); }));
   }
   return el('div', { className: 'download-row', dataset: { jobId: job.job_id } },
            [info, actions]);
@@ -317,6 +338,50 @@ async function downloadAction(jobId, action) {
     toast(action === 'cancel' ? '已提交取消' : '操作已提交', 'success');
   } catch (err) {
     toast(errorMessage(err, '操作失败。'), 'error');
+  }
+  refreshDownloadQueue();
+}
+
+/* v0075：清空一个下载组——取消未完成的 + 删记录 + **直接删已下载文件**。
+   文件不进回收站（用户拍板），确认框必须把「不可恢复」写清楚。 */
+function confirmPurgeGroup(group) {
+  if (!group || !group.group_id) { return; }
+  var total = Number(group.total) || 0;
+  var finished = Number(group.finished) || 0;
+  var pending = Math.max(0, total - finished);
+  var lines = ['会取消这个组里未完成的 ' + pending + ' 个下载，并删除已完成的 '
+    + finished + ' 个任务记录。'];
+  lines.push('已下载的文件会直接删除、不进回收站，删了就找不回来。');
+  confirmDialog({
+    title: '删除本组下载内容',
+    message: lines.join(''),
+    confirmText: '删除文件',
+    danger: false
+  }).then(function (ok) {
+    if (!ok) { return; }
+    return purgeGroup(group);
+  });
+}
+
+async function purgeGroup(group) {
+  if (!group || !group.group_id) { return; }
+  try {
+    var res = await api('/api/downloads/groups/' +
+      encodeURIComponent(group.group_id) + '/purge', {
+        method: 'POST', timeout: 120000
+      });
+    var files = Number(res && res.files_removed) || 0;
+    var freed = Number(res && res.freed_bytes) || 0;
+    var cancelled = Number(res && res.cancelled) || 0;
+    var skipped = (res && Array.isArray(res.skipped)) ? res.skipped : [];
+    var parts = [];
+    if (cancelled) { parts.push('取消 ' + cancelled + ' 个'); }
+    parts.push('删除 ' + files + ' 个文件');
+    if (freed) { parts.push('释放 ' + fmtBytes(freed)); }
+    toast(parts.join(' · ') + (skipped.length ? '，' + skipped.length + ' 个没删掉' : ''),
+      skipped.length ? 'error' : 'success');
+  } catch (err) {
+    toast(errorMessage(err, '删除下载内容失败。'), 'error');
   }
   refreshDownloadQueue();
 }
@@ -1117,16 +1182,20 @@ function openCatalogImportModal() {
 
 /* v0071：批量采集——后台采集任务（站点根地址 → 全部分类 → 每类全部分页 → 逐条取播放地址）。
    提交后只读快照：页面可以关掉、进度可查、可取消；采集不会自动开始下载，
-   采完后由用户在界面上按分类「导入为下载组」。后端没有删除采集任务的接口，
-   所以这里不提供删除按钮。弹窗控件都在弹窗里现建，不进 els 表。 */
+   采完后由用户在界面上按分类「导入为下载组」。v0075 起任务可以暂停 / 继续 /
+   删除：暂停保留进度（重启后仍是暂停，要点「继续」才跑），删除连已采条目一起删。
+   弹窗控件都在弹窗里现建，不进 els 表。 */
 var CRAWL_ACTIVE_STATUS = ['queued', 'running'];
+/* 暂停中的任务不参与轮询（它不会自己动），但要能点「继续」。 */
+var CRAWL_PAUSED_STATUS = 'paused';
 
 var CRAWL_STATUS_TEXT = {
   queued: '排队中',
   running: '采集中',
   done: '已完成',
   failed: '失败',
-  cancelled: '已取消'
+  cancelled: '已取消',
+  paused: '已暂停'
 };
 
 var CRAWL_STATUS_BADGE = {
@@ -1134,7 +1203,8 @@ var CRAWL_STATUS_BADGE = {
   running: 'badge-blue',
   done: 'badge-green',
   failed: 'badge-red',
-  cancelled: 'badge-gray'
+  cancelled: 'badge-gray',
+  paused: 'badge-amber'
 };
 
 /* stopped_by 翻成人话；没列出来的值原样显示，不瞎猜。 */
@@ -1301,19 +1371,30 @@ function crawlRow(job) {
   }
   var actions = el('div', { className: 'download-row-actions' });
   if (CRAWL_ACTIVE_STATUS.indexOf(job.status) !== -1) {
+    actions.appendChild(actionButton('暂停', 'btn-ghost', function () {
+      crawlAction(job, 'pause');
+    }));
     actions.appendChild(actionButton('取消', 'btn-danger-ghost', function () {
       cancelCrawl(job.job_id);
+    }));
+  }
+  if (job.status === CRAWL_PAUSED_STATUS) {
+    actions.appendChild(actionButton('继续', 'btn-primary', function () {
+      crawlAction(job, 'resume');
     }));
   }
   actions.appendChild(actionButton('查看条目', 'btn-ghost', function () {
     openCrawlItemsModal(job);
   }));
-  // 没有删除采集任务的接口，所以不放删除按钮
   if (job.status === 'done') {
     actions.appendChild(actionButton('按分类导入', 'btn-primary', function () {
       openCrawlImportModal(job, null);
     }));
   }
+  // v0075：删除任务（连已采条目一起删）；在跑的也能删，会先取消
+  actions.appendChild(actionButton('删除', 'btn-danger-ghost', function () {
+    confirmDeleteCrawl(job);
+  }));
   return el('div', {
     className: 'download-row crawl-row',
     dataset: { crawlJobId: String(job.job_id || '') }
@@ -1423,6 +1504,57 @@ async function cancelCrawl(jobId) {
     toast('已提交取消', 'success');
   } catch (err) {
     toast(errorMessage(err, '取消采集任务失败。'), 'error');
+  }
+  refreshCrawls();
+}
+
+/* v0075：暂停 / 继续。两个都是「保留进度」的动作，区别只在要不要接着跑。 */
+async function crawlAction(job, action) {
+  if (!job || !job.job_id) { return; }
+  try {
+    var res = await api('/api/downloads/crawls/' +
+      encodeURIComponent(job.job_id) + '/' + action, {
+        method: 'POST', timeout: 20000
+      });
+    if (res && res.job) { mergeCrawlJob(res.job); }
+    toast(action === 'pause' ? '已暂停采集，进度已保留' : '已继续采集', 'success');
+  } catch (err) {
+    toast(errorMessage(err, action === 'pause' ? '暂停失败。' : '继续失败。'),
+      'error');
+    refreshCrawls();       // 状态可能已经变了，回读一次
+    return;
+  }
+  refreshCrawls();
+}
+
+/* v0075：删除采集任务。确认框要把「连条目一起删」「在跑的会先取消」说清楚。 */
+function confirmDeleteCrawl(job) {
+  if (!job || !job.job_id) { return; }
+  var stats = crawlStatsOf(job);
+  var items = stats ? (Number(stats.items) || 0) : 0;
+  var running = CRAWL_ACTIVE_STATUS.indexOf(job.status) !== -1;
+  var lines = ['会连同已采的 ' + fmtInt(items) + ' 条条目一起删除，不可恢复。'];
+  if (running) { lines.push('这个任务还在跑，会先取消再删。'); }
+  if (job.status === CRAWL_PAUSED_STATUS) { lines.push('暂停中的任务删除后不会恢复。'); }
+  confirmDialog({
+    title: '删除采集任务',
+    message: lines.join(''),
+    confirmText: '删除',
+    danger: false
+  }).then(function (ok) {
+    if (!ok) { return; }
+    return deleteCrawl(job);
+  });
+}
+
+async function deleteCrawl(job) {
+  try {
+    await api('/api/downloads/crawls/' + encodeURIComponent(job.job_id), {
+      method: 'DELETE', timeout: 30000
+    });
+    toast('采集任务已删除', 'success');
+  } catch (err) {
+    toast(errorMessage(err, '删除采集任务失败。'), 'error');
   }
   refreshCrawls();
 }
@@ -2071,6 +2203,13 @@ function renderCrawlCatFocus() {
       openCrawlImportModalFromItems([{ category_key: cat.category_key }]);
     } }
   }));
+  // v0075：这个分类已经导入过没有？导过的话在这里取消 / 删掉已下载的内容
+  ui.catFocus.appendChild(el('button', {
+    className: 'btn btn-ghost btn-sm',
+    attrs: { type: 'button', title: '看这个分类导入过的下载组，可整组取消或删除已下载内容' },
+    text: '管理这个分类的下载',
+    on: { click: function () { openCrawlDownloadsModal(cat); } }
+  }));
   setHidden(ui.catFocus, false);
 }
 
@@ -2249,6 +2388,89 @@ function openCrawlImportModalFromItems(presetCats) {
     if (key && keys.indexOf(key) === -1) { keys.push(key); }
   });
   openCrawlImportModal(job, keys);
+}
+
+/* v0075：某个采集分类导入过的下载组（按来源过滤）。
+   一个分类可能分了几批（超过一批上限就拆组），所以这里是列表不是单个。 */
+var crawlDownloads = { jobId: '', categoryKey: '', ui: null };
+
+async function openCrawlDownloadsModal(cat) {
+  if (!cat || !cat.category_key || !crawlItems.jobId) { return; }
+  crawlDownloads.jobId = crawlItems.jobId;
+  crawlDownloads.categoryKey = String(cat.category_key);
+  var loading = el('div', { className: 'state-box', text: '正在读取下载组…' });
+  var empty = el('div', { className: 'state-box state-empty',
+                          text: '这个分类还没有导入过下载。' });
+  hide(empty);
+  var error = el('p', { className: 'field-error', attrs: { role: 'alert' },
+                        text: '' });
+  hide(error);
+  var rowsHost = el('div', { className: 'crawl-dl-groups' });
+  var closeBtn = el('button', { className: 'btn btn-ghost',
+    attrs: { type: 'button' }, text: '关闭',
+    on: { click: function () { closeModal(true); } } });
+  var body = el('div', {}, [
+    el('p', { className: 'hint', text: '下面是「' + crawlCatLabel(cat)
+      + '」导入过的下载组。整组可以取消未完成的下载，也可以把已下载的文件删掉。' }),
+    loading, error, empty, rowsHost
+  ]);
+  var modal = openModal({
+    title: '这个分类的下载',
+    subtitle: crawlCatCountText(cat),
+    size: 'lg',
+    body: body,
+    footer: { right: [closeBtn] },
+    onClose: function () { crawlDownloads.ui = null; }
+  });
+  crawlDownloads.ui = { loading: loading, error: error, empty: empty,
+                        rowsHost: rowsHost, modal: modal };
+  try {
+    var res = await api('/api/downloads/groups?crawl_job_id=' +
+      encodeURIComponent(crawlDownloads.jobId) + '&category_key=' +
+      encodeURIComponent(crawlDownloads.categoryKey), { timeout: 30000 });
+    if (!crawlDownloads.ui) { return; }
+    var groups = (res && Array.isArray(res.groups)) ? res.groups : [];
+    setHidden(loading, true);
+    setHidden(empty, groups.length > 0);
+    groups.forEach(function (group) {
+      crawlDownloads.ui.rowsHost.appendChild(renderCrawlGroupRow(group));
+    });
+  } catch (err) {
+    if (!crawlDownloads.ui) { return; }
+    setHidden(loading, true);
+    setText(error, errorMessage(err, '读取下载组失败。'));
+    setHidden(error, false);
+  }
+}
+
+function renderCrawlGroupRow(group) {
+  var total = Number(group.total) || 0;
+  var finished = Number(group.finished) || 0;
+  var counts = group.counts && typeof group.counts === 'object'
+    ? group.counts : {};
+  var pending = Math.max(0, total - finished);
+  var failed = (Number(counts.failed) || 0) + (Number(counts.cancelled) || 0);
+  var meta = ['共 ' + fmtInt(total) + ' 个下载',
+    '已结束 ' + fmtInt(finished)];
+  if (pending) { meta.push('未结束 ' + fmtInt(pending)); }
+  if (failed) { meta.push('失败/取消 ' + fmtInt(failed)); }
+  var actions = el('div', { className: 'crawl-dl-group-actions' });
+  if (pending) {
+    actions.appendChild(actionButton('取消未完成的', 'btn-ghost', function () {
+      return groupAction(group.group_id, 'cancel');
+    }));
+  }
+  actions.appendChild(actionButton('删除本组内容', 'btn-danger-ghost', function () {
+    confirmPurgeGroup(group);
+  }));
+  return el('div', { className: 'crawl-dl-group' }, [
+    el('div', { className: 'crawl-dl-group-info' }, [
+      el('div', { className: 'crawl-dl-group-title',
+                  text: group.title || group.group_id }),
+      el('div', { className: 'muted crawl-dl-group-meta', text: meta.join(' · ') })
+    ]),
+    actions
+  ]);
 }
 
 function crawlJobById(jobId) {

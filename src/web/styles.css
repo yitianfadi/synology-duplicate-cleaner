@@ -2705,6 +2705,15 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 .crawl-cat-focus { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; }
 .crawl-cat-focus-name { font-weight: 600; }
 .crawl-cat-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
+
+/* v0075：下载组来源徽标与「这个分类的下载」列表 */
+.download-row-source { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crawl-dl-groups { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.crawl-dl-group { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.crawl-dl-group-info { min-width: 0; }
+.crawl-dl-group-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crawl-dl-group-meta { font-size: 12px; }
+.crawl-dl-group-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .crawl-cat-only { flex: 0 0 auto; padding: 0 4px; }
 @media (max-width: 720px) {
   .crawl-cat-count { font-size: 11px; }

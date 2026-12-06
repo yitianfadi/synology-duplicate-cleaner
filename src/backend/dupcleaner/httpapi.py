@@ -369,9 +369,18 @@ class Api(object):
             ("POST", re.compile(
                 r"^/api/downloads/crawls/(?P<job_id>[^/]+)/cancel$"),
              self._crawl_cancel, False),
+            # v0075：暂停 / 继续（同样排在通配 {job_id} 之前）
+            ("POST", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)"
+                r"/(?P<action>pause|resume)$"),
+             self._crawl_control, False),
             ("POST", re.compile(
                 r"^/api/downloads/crawls/(?P<job_id>[^/]+)/import$"),
              self._crawl_import, False),
+            # v0075：删除采集任务（连同已采条目）——同样排在通配 {job_id} 之前
+            ("DELETE", re.compile(
+                r"^/api/downloads/crawls/(?P<job_id>[^/]+)$"),
+             self._crawl_delete, False),
             ("GET", re.compile(r"^/api/downloads/queue$"),
              self._download_queue, False),
             # v0053：批量操作 / 任务导出（必须排在 {job_id} 通用路由之前）
@@ -405,6 +414,10 @@ class Api(object):
                 r"^/api/downloads/groups/(?P<group_id>[^/]+)/"
                 r"(?P<action>pause|resume|cancel|retry)$"),
              self._download_group_control, False),
+            # v0075：清空一个下载组（取消未完成的 + 删记录 + 删已下载文件）
+            ("POST", re.compile(
+                r"^/api/downloads/groups/(?P<group_id>[^/]+)/purge$"),
+             self._download_group_purge, False),
             ("GET", re.compile(r"^/api/downloads/(?P<job_id>[^/]+)/file$"),
              self._download_file, False),
             ("GET", re.compile(r"^/api/downloads/(?P<job_id>[^/]+)$"),
@@ -854,6 +867,22 @@ class Api(object):
         return json_response(self._crawl_service().cancel(
             session.user, params["job_id"]))
 
+    def _crawl_control(self, request, session, params):
+        # v0075：暂停 / 继续（暂停保留进度，继续从断点接着采）
+        self._require_download_admin(session)
+        service = self._crawl_service()
+        action = params["action"]
+        if action == "pause":
+            return json_response(service.pause(session.user,
+                                               params["job_id"]))
+        return json_response(service.resume(session.user, params["job_id"]))
+
+    def _crawl_delete(self, request, session, params):
+        # v0075：删除采集任务（在跑的会先取消）
+        self._require_download_admin(session)
+        return json_response(self._crawl_service().delete(
+            session.user, params["job_id"]))
+
     def _crawl_import(self, request, session, params):
         self._require_download_admin(session)
         body = _json_body(request)
@@ -992,6 +1021,8 @@ class Api(object):
         )
 
     def _download_groups(self, request, session, params):
+        # v0075：可按来源过滤（?crawl_job_id=&category_key=），
+        # 采集条目弹窗「管理这个分类的下载」就靠它
         service = self._require_download_admin(session)
         return json_response(service.list_groups(
             limit=_query_int(request, "limit", 50)))
@@ -1011,6 +1042,14 @@ class Api(object):
         service = self._require_download_admin(session)
         return json_response(service.group_control(params["group_id"],
                                                    params["action"]))
+
+    def _download_group_purge(self, request, session, params):
+        # v0075：清空下载组。文件默认直接删（不进回收站），
+        # ?delete_files=0 只删任务记录、留着已下载的文件。
+        service = self._require_download_admin(session)
+        delete_files = _query_bool(request, "delete_files", True)
+        return json_response(service.purge_group(
+            params["group_id"], delete_files=delete_files))
 
     def _require_admin(self, session, message=u"仅管理员可以执行该操作"):
         if session is None or not getattr(session, "is_admin", False):

@@ -49,6 +49,8 @@
 | GET | `/api/downloads/groups/{group_id}` | 组详情（含 `counts/progress/is_done`，v0070 起含 `serial`） |
 | POST | `/api/downloads/groups/{group_id}/serial` | 组级串行开关（v0070）。body：`{"enabled": true\|false}`，见 §19.6 |
 | POST | `/api/downloads/groups/{group_id}/{pause\|resume\|cancel\|retry}` | 组级控制（跳过不可执行项） |
+| GET | `/api/downloads/groups` | 可选 `?crawl_job_id=&category_key=`（v0075，按导入来源过滤；只有「采集 → 按分类导入」建的组带来源） |
+| POST | `/api/downloads/groups/{group_id}/purge` | v0075 整组清空：先取消未完成的，再删记录与已下载文件；可选 `?delete_files=0` 只删记录。见 §19.8 |
 
 ### 3.1 创建请求
 
@@ -498,7 +500,31 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 
 不执行 JavaScript：JS 渲染的列表页要嘛用「粘贴源码」式接口（`/api/downloads/parse` 收 `html`），要嘛让用户手动翻页分段导入；不做站点专用解析器、不认 Cookie 墙后的登录态之外的反爬（只带设置里的 UA/Referer/Cookie/代理）；不自动续翻到全部页（`max_pages` 上限 50，剩下的靠 `has_more` 让用户点「继续」）。
 
-### 19.8 测试
+### 19.8 导入来源标记与整组清空（v0075）
+
+「采集 → 按分类导入」建出来的下载组带一个来源标记，界面靠它显示
+「采集分类：<分类名>」并给出整组清理入口：
+
+```jsonc
+// 组记录（payload_json）里新增的键；手工提交的下载没有这个键
+"source": {"crawl_job_id": "crawl-…", "category_key": "…/71.html",
+           "category_name": "分类名"}
+```
+
+- 只写进 `payload_json`，**不动库结构**（schema 仍是 v12）；老组没有这个键，
+  界面按「无来源」处理，不报错。
+- `GET /api/downloads/groups` 支持 `?crawl_job_id=` / `?category_key=` 过滤
+  （内存里按 `source` 筛，组量小、不值得加列）。
+- `POST /api/downloads/groups/{group_id}/purge`：先取消组内未结束的任务
+  （`cancel()` 对在跑的任务只是打标记，**要等它变成终态再删**，否则
+  `delete()` 会挡 `DOWNLOAD_BUSY`；等不到就记进 `skipped`，不硬删），
+  再逐个 `delete(job_id, delete_files=…)`，回
+  `{"cancelled","deleted","files_removed","freed_bytes","skipped"}`。
+- **文件口径（用户拍板）：直接删、不进套件回收站**——采集导入动辄几百 GB，
+  进回收站等于空间没释放。所以界面确认框必须写明「删了就找不回来」；
+  `?delete_files=0` 可以只删任务记录、保留已下载文件。
+
+### 19.9 测试
 
 `src/backend/tests/test_v0070_catalog_import.py`（18 例，全程离线：`http.server` 假站点 + 假 FFmpeg）：条目提取（数字字符实体标题、`data-src` 封面、锚点属性顺序不固定、保持页面顺序、重复 `item_id` 去重、垃圾输入不抛）、`next_page_url`（`71→71-2→71-3`、查询串保留、判不出回空）、`extract_category`、`resolve_media`（转义 JSON 的 m3u8、无媒体页）；服务级 `parse_catalog`：三页假站在第 3 页 0 条目 → `pages_scanned=3` / `stopped_by=empty_page` / `has_more=false`、`max_items` 截断、`max_pages` 停止、重复页停止、推不出下一页停止、第 1 页 500 报错并重试 3 次、第 2 页 500 保留已有条目、参数越界 400、逐条解析（一条无媒体 → `media_url=""` + 中文 `error`，整体仍 `ok`）；串行：串行组两条任务在全局并发 2 下**观测到的同时运行峰值 = 1**、非串行组峰值 = 2、`set_group_serial` 开关往返与组不存在 404、重启后冷缓存照样串行。
 
@@ -553,6 +579,9 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 | `GET` | `/api/downloads/crawls/{job_id}/items` | `?page=1&page_size=20`（`page_size` 上限 100）、可选 `&category_key=` （只看一个分类，`total` 是过滤后的数） | `{"items": [条目], "total": N, "page": N, "page_size": N}` ——**界面靠 `total` 翻页；分类与数量走 `/categories`，不再从已加载条目聚合（v0074）** |
 | `GET` | `/api/downloads/crawls/{job_id}/categories` | — | `{"job_id", "categories": [分类行], "totals": {…}}` （§20.7.1；**必须注册在通配 `{job_id}` 之前**，否则被当成任务 ID） |
 | `POST` | `/api/downloads/crawls/{job_id}/cancel` | — | `{"job": 任务快照}`（`status` 转 `cancelling` / `cancelled`），已采条目保留 |
+| `POST` | `/api/downloads/crawls/{job_id}/pause` | — | `{"job": 任务快照}`；在跑的先回 `progress.status=pausing`，落地后 `status=paused`（§20.6.2） |
+| `POST` | `/api/downloads/crawls/{job_id}/resume` | — | `{"job": 任务快照}`（`status` 回 `queued` 重新排队）；只有 `paused` 能调，否则 `CRAWL_NOT_PAUSED` |
+| `DELETE` | `/api/downloads/crawls/{job_id}` | — | `{"ok":true,"deleted","cancelled"}`；**连已采条目一起删**，在跑/暂停的先取消（§20.6.2） |
 | `POST` | `/api/downloads/crawls/{job_id}/import` | `{"category_keys": ["…"] \| null, "group_prefix": "", "serial": true}` | `{"groups": [{"group_id","group_title","url_count"}], "skipped": [{"category_name","reason"}]}`（界面按这两键统计「导入 N 组 / 共 X 条 / 跳过 M 类」） |
 
 `defaults` 的确切形状（v0072 起；**搭在 `jobs` 同一个信封里回，没新开路由**——`/api/downloads/crawls/{job_id}` 是通配路由，加端点会被它吃掉）：
@@ -664,6 +693,24 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 实测口径：3 分类 × 3 页 × 2 条的假站，在第 1 类第 2 页中途砍掉进程，v0074 前续跑只拿到
 **14/18** 条（第 1 类只剩第 1 页），v0074 后 **18/18**、页号 `[1,2,3]` 不串位、无重复条目。
 
+### 20.6.2 暂停 / 继续 / 删除（v0075）
+
+| 动作 | 状态变化 | 语义 |
+|---|---|---|
+| `pause` | `running → paused`（中间态 `progress.status=pausing`）；`queued → paused` | 在下一个检查点退出，进度与已采条目留着；**重启后保持暂停**，不会被自动拉起来 |
+| `resume` | `paused → queued` | 重新排队，靠 §20.6.1 的断点续采从上次那一页接着翻；只有 `paused` 能调（否则 `CRAWL_NOT_PAUSED`） |
+| `cancel` | → `cancelled`（终态） | 原有语义不变 |
+| `DELETE` | 记录删除 | **连 `crawl_items` 一起删**；在跑 / 排队的也能删（先取消） |
+
+- `paused` **不是终态**：不算「已结束」，历史清理（只清终态任务）不会动它；
+  调度器也不会自己把它拉起来。
+- 与 §20.6.1 的分工：**停机 / 升级 = 中断 → 回 `queued` → 重启自动接着采**；
+  **用户暂停 = `paused` → 重启仍停 → 要点「继续」**。两条路互不干扰。
+- 删除的竞态：采集线程要到下一个检查点才退出，它收尾时的 `_persist` /
+  `_finish` 可能把记录写回去。所以删除先打 `job.deleted` 标记（这两个方法
+  看到标记就不落库），再从内存与库里一起清掉——**删完不会复活**。
+- 删除采集任务**不影响已下载的文件**：那是下载组的事（§19.8 的 purge）。
+
 ### 20.7 按分类导入下载
 
 `POST /api/downloads/crawls/{job_id}/import`，body `{"category_keys": [...] | null, "group_prefix": "", "serial": true}`：每个分类调一次既有的 `DownloadService.create`，组名 = `group_prefix` + 分类名，`serial` 默认 `true`（组内一次只下一个，全局并发数不受影响，见 §19.6）。**没有任何可用媒体地址的分类被跳过**并在 `skipped` 里说明；返回 `{"groups": [{"group_id","group_title","url_count"}], "skipped": [...]}`。
@@ -728,6 +775,12 @@ GET /api/downloads/crawls/{job_id}/categories
 ### 20.9 测试
 
 `src/backend/tests/test_v0071_catalog_parse.py`（离线，纯 HTML 片段）：入口壳三种 JS 写法 + 中文相对路径解析、`<meta refresh>`、跨域入口剔除；`same_host`（大小写、`www.` 算外部、显式端口、punycode、相对地址）；`filter_same_host`（广告外链跳过且 `skipped` 计数、去重）；`extract_categories`（42 类规模、数字锚与分页链接不当分类、条目目录排除）；`play_url_candidates`（同 id 带 `-1-1` 排第一、跨域剔除、无候选回空）；去掉站点专有词后仍能认出无容器的条目。
+
+`src/backend/tests/test_v0075_crawl_control.py`（离线）：暂停保留进度且不是终态、
+排队中暂停不起跑、继续从断点接着采且条目一条不缺不重复、**手动暂停的任务重启后
+保持暂停**、继续要求 `paused`、暂停已结束任务被拒、删除连条目一起删、删除在跑的
+任务不复活、删除暂停中的任务、未知任务 404、组来源标记写入与按来源过滤、
+purge 删记录与文件 / `delete_files=0` 留文件 / 先取消排队任务 / 未知组 404。
 
 `src/backend/tests/test_v0074_crawl_resume.py`（离线）：断在分类中间后续跑**一条不缺**且页号不串位、断点页 404 时退回第一页、cursor 序号与计划对不上时不当断点用、页数闸门续跑不重新放开、**停机中断回队列且不被清理**、显式取消仍是终态、排队中的任务停机原样不动。
 
