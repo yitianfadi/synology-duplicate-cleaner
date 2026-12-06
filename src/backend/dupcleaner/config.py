@@ -7,9 +7,9 @@ import os
 import re
 
 APP_NAME = "DuplicateCleaner"
-APP_VERSION = "1.1.0-0073"
+APP_VERSION = "1.1.0-0074"
 DISPLAY_NAME = "重复文件清理与字幕"
-SPK_VERSION = "1.1.0-0073"
+SPK_VERSION = "1.1.0-0074"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
