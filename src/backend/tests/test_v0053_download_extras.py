@@ -290,6 +290,20 @@ class PageParseSpaceTest(unittest.TestCase):
         self.assertEqual(item["source"], "iframe")
 
     # -- 通知 -----------------------------------------------------------
+    @staticmethod
+    def _wait_event(notifier, event, timeout=10.0):
+        """等某个通知事件出现。
+
+        `_finish_status()` 先在锁里把状态改成终态、**之后**才发通知，所以
+        「任务已结束」并不等于「通知已经发出去了」；只盯状态断言会偶发失败。
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if event in [item["event"] for item in notifier.calls]:
+                return True
+            time.sleep(0.02)
+        return False
+
     def test_notify_on_done_and_fail(self):
         notifier = FakeNotifier()
         harness = DownloadHarness(notifier=notifier)
@@ -298,15 +312,15 @@ class PageParseSpaceTest(unittest.TestCase):
             created = harness.service.create(
                 "admin", {"urls": [url], "options": {"title": "n"}})
             harness.wait(created["jobs"][0]["job_id"])
-            events = [item["event"] for item in notifier.calls]
-            self.assertIn("download_done", events)
+            self.assertTrue(self._wait_event(notifier, "download_done"),
+                            u"下载完成没发出 download_done 通知")
 
             harness.settings["download_auto_retry"] = False
             bad = harness.service.create(
                 "admin", {"urls": [self.cdn.url("/missing.bin")]})
             harness.wait(bad["jobs"][0]["job_id"], timeout=30)
-            events = [item["event"] for item in notifier.calls]
-            self.assertIn("download_failed", events)
+            self.assertTrue(self._wait_event(notifier, "download_failed"),
+                            u"下载失败没发出 download_failed 通知")
         finally:
             harness.cleanup()
 

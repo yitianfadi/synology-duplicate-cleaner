@@ -1,6 +1,6 @@
 # 打包、部署与运维（DSM 7 SPK）
 
-> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0073` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
+> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0075` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
 > 产物：`dist/DuplicateCleaner-1.1.0-0073.spk` + SHA256 校验文件
 
 ## 1. 运行依赖与前置条件
@@ -92,7 +92,7 @@ rm -rf build/stage/package/app/tests build/stage/package/app/**/__pycache__
 cp -a src/web/. build/stage/package/web/
 cp -a spk/ui/. build/stage/package/ui/
 cp -a spk/port_conf/. build/stage/package/port_conf/
-echo "1.1.0-0073" > build/stage/package/VERSION
+echo "1.1.0-0075" > build/stage/package/VERSION
 # 2) package.tgz
 tar -czf build/stage/package.tgz -C build/stage/package .
 # 3) 外层
@@ -128,7 +128,7 @@ Windows 自带 `tar.exe`（bsdtar）也可执行 `tar -tf`、`tar -xf`。
 ### 4.1 上传安装
 
 1. DSM → **套件中心** → **手动安装**（右上角“手动安装”按钮）。
-2. 选择 `DuplicateCleaner-1.1.0-0073.spk`。
+2. 选择 `DuplicateCleaner-1.1.0-0075.spk`。
 3. 阅读风险提示/许可证；如 DSM 提示“未知发布者”，确认信任来源后继续。
    - DSM 7.2+ 若禁止未签名第三方套件，需在 **套件中心 → 设置 → 常规 → 信任层级** 调整为允许（或对套件签名，见 §9）。
 4. 安装前确认已安装 **Python3**；未安装会被 `preinst` 拒绝并提示。
@@ -344,8 +344,8 @@ python build/build_spk.py --scheme https
 - 无论是否签名，安装前都应校验 `dist/*.spk.sha256`：
 
 ```powershell
-Get-FileHash dist\DuplicateCleaner-1.1.0-0073.spk -Algorithm SHA256
-Get-Content dist\DuplicateCleaner-1.1.0-0073.spk.sha256
+Get-FileHash dist\DuplicateCleaner-1.1.0-0075.spk -Algorithm SHA256
+Get-Content dist\DuplicateCleaner-1.1.0-0075.spk.sha256
 ```
 
 ## 10. 升级与卸载
