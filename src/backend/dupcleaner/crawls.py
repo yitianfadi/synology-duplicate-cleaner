@@ -109,6 +109,7 @@ STOP_LABELS = {
     "max_items": u"条目数用完",
     "fetch_failed": u"页面抓取失败",
     "cancelled": u"已取消",
+    "interrupted": u"服务停止，等待重启继续",
 }
 
 
@@ -377,6 +378,9 @@ class CrawlJob(object):
         self.updated_epoch = self.created_epoch
         self.progress = _new_progress(STATUS_QUEUED)
         self._cancel = threading.Event()
+        # v0074：停机中断（服务要停了）与「用户取消」是两回事——中断保留进度、
+        # 回队列等重启接着跑；取消是终态，条目留着但任务不再跑。
+        self._interrupt = threading.Event()
         self._last_persist = 0.0
         # 只活在一次执行里、不落库的运行期状态（重启后从库里重建）
         self._seen = set()                          # (category_key, item_id)
@@ -392,6 +396,13 @@ class CrawlJob(object):
 
     def request_cancel(self):
         self._cancel.set()
+
+    def interrupt_requested(self):
+        return self._interrupt.is_set()
+
+    def request_interrupt(self):
+        """服务停机：让采集在下一个检查点退出，但**不算取消**（进度留着续跑）。"""
+        self._interrupt.set()
 
     def set_status(self, status):
         """状态改一处，进度里同步一份（进度单独落库，界面只看进度）。"""
@@ -516,6 +527,10 @@ class _JobCancelled(Exception):
     """任务被取消（照 avmerge / downloads 的写法：抛异常跳出采集循环）。"""
 
 
+class _JobInterrupted(Exception):
+    """服务停机打断（v0074）：跳出采集循环，但任务回队列等重启续跑。"""
+
+
 def make_job_id():
     """``crawl-`` + 12 位十六进制：能过 ``config.SAFE_ID_RE``，也能落库。"""
     return "crawl-" + uuid.uuid4().hex[:12]
@@ -555,12 +570,18 @@ class CatalogCrawlService(object):
         logger.info(u"整站采集调度已启动（整站串行，同时只跑一个任务）")
 
     def shutdown(self, timeout=5.0):
+        """停机（v0074 起）：在跑的采集任务**中断而不是取消**——进度留在库里、
+        状态回 ``queued``，服务重启后自动接着跑。用户点「取消」才是终态。
+
+        等线程退出的上限还是 ``timeout``：超了就放手（线程是 daemon，进程退了
+        也就退了；库里状态还是 running，重启照样重新排队）。
+        """
         self._stop.set()
         with self._lock:
             jobs = list(self._jobs.values())
         for job in jobs:
             if job.status == STATUS_RUNNING:
-                job.request_cancel()
+                job.request_interrupt()
         deadline = time.time() + max(0.5, float(timeout))
         with self._lock:
             threads = list(self._running.values())
@@ -995,12 +1016,25 @@ class CatalogCrawlService(object):
             self._check_cancelled(job)
             category = plan[position]
             progress["current_category"] = str(category.get("name") or u"")
+            # v0074：续跑要接着**断在哪一页**翻。cursor 里存的是这一类最后抓过的
+            # 那一页地址与页号，必须在下面覆盖掉之前先读出来——否则重启后这一类
+            # 会从第一页重翻，翻到「全是见过的」就收工，断点之后的页再也没人采。
+            before = progress.get("cursor") or {}
+            resume_url = u""
+            resume_page = 0
+            if (position == index
+                    and int(before.get("category_index") or 0) == position):
+                resume_url = str(before.get("url") or u"")
+                try:
+                    resume_page = int(before.get("page_no") or 0)
+                except (TypeError, ValueError):
+                    resume_page = 0
             progress["cursor"] = {"category_index": position, "page_no": 0,
                                   "url": str(category.get("url") or u"")}
             self._touch(job, force=True)
             reason = self._crawl_category(job, client, settings, category,
                                           page_attempts, play_attempts, limits,
-                                          delays)
+                                          delays, resume_url, resume_page)
             last_reason = reason or last_reason
             if reason == "fetch_failed":
                 progress["errors"] = int(progress.get("errors") or 0) + 1
@@ -1043,8 +1077,15 @@ class CatalogCrawlService(object):
         job.message = u"采集结束（%s）" % STOP_LABELS.get(stopped, stopped)
 
     def _crawl_category(self, job, client, settings, category, page_attempts,
-                        play_attempts, limits, delays):
+                        play_attempts, limits, delays, resume_url=u"",
+                        resume_page=0):
         """翻完一个分类；返回这一类的停止原因（page_cap / item_cap / 正常原因）。
+
+        ``resume_url`` / ``resume_page``（v0074）：重启续跑时这一类**上次断在哪一页**。
+        给了就从那一页接着翻，而且**第一页不因「没有新条目」就收工**——断点那一页
+        很可能只采了一半（条目是逐条入库的），这一页重翻一遍：已入库的靠
+        ``INSERT OR IGNORE`` 忽略，没入库的补上，然后继续往后的页。断点页抓不下来
+        就退回这一类的第一页从头来。
 
         停止只认四件事：没有下一页 / 本页 0 条目 / 本页条目全是见过的 / 撞页数或
         条目数闸门。实测分页导航只标 1–5、实际 21 页，不存在的页也回 HTTP 200 只是
@@ -1053,11 +1094,16 @@ class CatalogCrawlService(object):
         整站还没开张就让任务失败。
         """
         progress = job.progress
-        page_url = str(category.get("url") or u"")
+        first_url = str(category.get("url") or u"")
+        page_url = str(resume_url or u"") or first_url
         key = str(category.get("page_key") or _page_key_of(page_url))
         name = str(category.get("name") or key)
         page_limit = limits["page"][0]
-        pages_here = 0
+        # 断点续跑：页号从断点接着数（页数闸门按「这一类一共翻过几页」算，
+        # 不能因为重启就重新放开），第一页允许「没有新条目」继续往下翻。
+        resumed = bool(resume_url)
+        pages_here = max(0, int(resume_page or 0)) if resumed else 0
+        first_page = True
         visited = set()
         while True:
             self._check_cancelled(job)
@@ -1069,13 +1115,25 @@ class CatalogCrawlService(object):
                 body, fetched = self._fetch(job, client, page_url,
                                             page_attempts, settings)
             except downloads.DownloadError as exc:
+                if resumed and first_page:
+                    # 断点页没了（站点改版 / 页面被撤）：退回这一类第一页从头来
+                    logger.warning(u"分类 %s 断点页抓不下来，退回第一页: %s", name,
+                                   downloads._sanitize_error(str(exc.message)))
+                    page_url = first_url
+                    pages_here = 0
+                    first_page = True
+                    resumed = False          # 从头来就不再当断点页处理
+                    visited = set()
+                    continue
                 if pages_here == 0 and not int(progress.get("items_found") or 0):
                     raise ApiError(exc.code, exc.message, details=exc.details)
                 logger.warning(u"分类 %s 第 %d 页抓取失败，放弃这一类: %s", name,
                                pages_here + 1,
                                downloads._sanitize_error(str(exc.message)))
                 return "fetch_failed"
-            pages_here += 1
+            # 断点那一页是**重翻**（可能只采了一半），页号沿用断点页的号、不重复计数
+            if not (resumed and first_page):
+                pages_here += 1
             progress["pages_done"] = int(progress.get("pages_done") or 0) + 1
             progress["current_page"] = pages_here
             progress["cursor"] = {
@@ -1086,7 +1144,12 @@ class CatalogCrawlService(object):
             reason = self._harvest(job, client, settings, fetched, body, key,
                                    name, play_attempts, limits, delays)
             if reason:
-                return reason
+                if not (resumed and first_page and reason == u"no_new_items"):
+                    return reason
+                # 断点那一页可能只采了一半（条目逐条入库）：重翻这一页不会重复，
+                # 不停，接着往后的页采。``empty_page`` 不在此列——断点页本来就是
+                # 空页说明这一类已经采完，再翻下一页只是白跑。
+            first_page = False
             if pages_here >= page_limit:
                 return "page_cap"
             nxt = _absolutize(catalog.next_page_url(fetched or page_url),
@@ -1295,6 +1358,8 @@ class CatalogCrawlService(object):
     def _check_cancelled(self, job):
         if job.cancel_requested():
             raise _JobCancelled()
+        if job.interrupt_requested():
+            raise _JobInterrupted()
 
     def _prune_locked(self):
         """只清历史**已完成**任务（条目一起删），进行中的不动。"""
@@ -1329,6 +1394,11 @@ class CatalogCrawlService(object):
                 if job is None or job.status != STATUS_QUEUED:
                     continue
                 job.set_status(STATUS_RUNNING)
+                # v0074：重新开跑就把「上次是停机打断」的标记清掉，
+                # 不然界面在跑的时候还挂着「服务停止，等待重启继续」
+                if job.progress.get("stopped_by") == "interrupted":
+                    job.progress["stopped_by"] = u""
+                    job.progress["stopped_label"] = u""
                 job.started_epoch = job.started_epoch or time.time()
                 job.progress["started_epoch"] = job.started_epoch
                 job.updated_epoch = job.started_epoch
@@ -1352,6 +1422,17 @@ class CatalogCrawlService(object):
         except _JobCancelled:
             job.progress["stopped_by"] = "cancelled"
             self._finish(job, STATUS_CANCELLED, u"已取消，已采到的条目保留")
+        except _JobInterrupted:
+            # v0074：服务停机（DSM 停套件 / 升级 / 重启）——不是取消：状态回排队、
+            # 进度与已采条目都留着，重启后 _load_jobs 会重新排队接着跑。
+            logger.info(u"采集任务 %s 被停机打断，回队列等待重启续跑", job.job_id)
+            job.set_status(STATUS_QUEUED)
+            job.progress["stopped_by"] = "interrupted"
+            job.progress["stopped_label"] = STOP_LABELS.get(u"interrupted", u"")
+            job.progress["finished_epoch"] = None
+            job.message = u"服务停止，已保留进度，重启后自动继续"
+            job.updated_epoch = time.time()
+            self._persist(job, force=True)
         except ApiError as exc:
             job.error_code = exc.code
             job.error_message = _one_line(exc.message)
