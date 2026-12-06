@@ -1148,9 +1148,6 @@ var CRAWL_STOPPED_TEXT = {
 
 // 「查看条目」每页条数沿用列表页导入的 CATALOG_PAGE_SIZE
 var CRAWL_PAGE_SIZE = CATALOG_PAGE_SIZE;
-// 分类清单没有单独接口，只能从已加载条目里聚合：这里限制一次聚合读多少
-var CRAWL_SCAN_PAGE_SIZE = 50;
-var CRAWL_SCAN_MAX_PAGES = 10;
 
 var crawl = {
   jobs: [],          // 采集任务快照列表
@@ -1165,9 +1162,30 @@ var crawl = {
 };
 
 var crawlItems = {
-  jobId: '', items: [], total: 0, page: 1, pageSize: CRAWL_PAGE_SIZE,
-  loading: false, selected: {}, ui: null
+  jobId: '', job: null, items: [], total: 0, page: 1, pageSize: CRAWL_PAGE_SIZE,
+  loading: false, selected: {}, ui: null, pendingPage: 0,
+  // v0074：分类条——后端的分类清单（数量是库里的真实数），空串 = 看全部
+  cats: [], categoryKey: '', totals: null, catsLoading: false
 };
+
+/* 任务行的统计（后端 list() 带的 stats：库里的真实条数，不是进度估算）。 */
+function crawlStatsOf(job) {
+  var stats = job && job.stats;
+  return stats && typeof stats === 'object' ? stats : null;
+}
+
+function crawlStatsText(job) {
+  var stats = crawlStatsOf(job);
+  if (!stats) { return ''; }
+  var items = Number(stats.items) || 0;
+  var ready = Number(stats.with_media) || 0;
+  var cats = Number(stats.categories) || 0;
+  if (!items) { return ''; }
+  var parts = ['已采 ' + fmtInt(items) + ' 条'];
+  if (cats) { parts.push(cats + ' 个分类'); }
+  if (ready) { parts.push('可下载 ' + fmtInt(ready) + ' 条'); }
+  return parts.join(' · ');
+}
 
 function crawlProgressOf(job) {
   var progress = job && job.progress;
@@ -1271,6 +1289,13 @@ function crawlRow(job) {
     el('div', { className: 'muted download-row-meta', text: crawlProgressText(job) }),
     el('div', { className: 'muted download-row-meta', text: crawlMetaText(job) })
   ]);
+  // v0074：库里真实采到的条数 / 分类数 / 可下载数（没采到就不占行）
+  var stats = crawlStatsText(job);
+  if (stats) {
+    info.appendChild(el('div', {
+      className: 'muted download-row-meta crawl-row-stats', text: stats
+    }));
+  }
   if (CRAWL_ACTIVE_STATUS.indexOf(job.status) !== -1) {
     info.appendChild(progressBar(crawlPercent(job)));
   }
@@ -1815,14 +1840,51 @@ function crawlItemKey(item, index) {
   return 'p' + crawlItems.page + '-' + index;
 }
 
+/* v0074：分类清单接口——数量是库里 GROUP BY 出来的真实数。
+   以前只能一页页读条目自己聚合，翻到上限就截断，几十个分类根本数不全。 */
+async function fetchCrawlCategories(jobId) {
+  var res = await api('/api/downloads/crawls/' + encodeURIComponent(jobId) +
+    '/categories', { timeout: 30000 });
+  return {
+    cats: (res && Array.isArray(res.categories)) ? res.categories : [],
+    totals: (res && res.totals && typeof res.totals === 'object')
+      ? res.totals : null
+  };
+}
+
+/* 分类行 → 界面用的几个数（后端字段一次给全，这里只做兜底与换算）。 */
+function crawlCatTotal(cat) { return Number(cat && cat.total) || 0; }
+function crawlCatReady(cat) { return Number(cat && cat.with_media) || 0; }
+function crawlCatFailed(cat) { return Number(cat && cat.failed) || 0; }
+function crawlCatLabel(cat) {
+  return String((cat && (cat.label || cat.category_name || cat.category_key))
+    || '未命名分类');
+}
+/* 一条分类的说明：可下载多少、共多少、有几条没取到地址。 */
+function crawlCatCountText(cat) {
+  var total = crawlCatTotal(cat);
+  var ready = crawlCatReady(cat);
+  if (!total) { return '还没采到条目'; }
+  var parts = [];
+  parts.push(ready ? ('可下载 ' + fmtInt(ready) + ' 条') : '没有可下载地址');
+  parts.push('共 ' + fmtInt(total) + ' 条');
+  var failed = crawlCatFailed(cat);
+  if (failed) { parts.push('失败 ' + fmtInt(failed) + ' 条'); }
+  return parts.join(' · ');
+}
+
 function openCrawlItemsModal(job) {
   if (!job || !job.job_id) { return; }
   crawlItems.jobId = String(job.job_id);
+  crawlItems.job = job;            // 列表会刷新，这里留个引用给「下载这个分类」用
   crawlItems.items = [];
   crawlItems.total = 0;
   crawlItems.page = 1;
   crawlItems.selected = {};
   crawlItems.loading = false;
+  crawlItems.cats = [];
+  crawlItems.categoryKey = '';
+  crawlItems.totals = null;
   var selectAll = el('input', {
     attrs: { type: 'checkbox', 'aria-label': '全选本页可下载条目' }
   });
@@ -1854,6 +1916,13 @@ function openCrawlItemsModal(job) {
   hide(loading);
   var error = el('p', { className: 'field-error', attrs: { role: 'alert' }, text: '' });
   hide(error);
+  // v0074：分类条（点一下只看这个分类；数量直接来自后端清单）
+  var catBar = el('div', { className: 'crawl-cats-bar' });
+  hide(catBar);
+  var catNote = el('p', { className: 'hint crawl-cats-note', text: '' });
+  hide(catNote);
+  var catFocus = el('div', { className: 'crawl-cat-focus' });
+  hide(catFocus);
   var prevBtn = el('button', { className: 'btn btn-link btn-sm',
     attrs: { type: 'button' }, text: '上一页',
     on: { click: function () {
@@ -1875,7 +1944,8 @@ function openCrawlItemsModal(job) {
     attrs: { type: 'button' }, text: '关闭',
     on: { click: function () { closeModal(true); } } });
   var head = el('div', { className: 'crawl-items-head' }, [pickedHint, importBtn]);
-  var body = el('div', {}, [loading, tableWrap, empty, pager, error, head]);
+  var body = el('div', {}, [loading, catBar, catNote, catFocus, tableWrap,
+                            empty, pager, error, head]);
   var modal = openModal({
     title: '采集条目',
     subtitle: String(job.url || ''),
@@ -1888,9 +1958,136 @@ function openCrawlItemsModal(job) {
     selectAll: selectAll, tbody: tbody, tableWrap: tableWrap, empty: empty,
     loading: loading, error: error, pager: pager, prevBtn: prevBtn,
     nextBtn: nextBtn, pageInfo: pageInfo, importBtn: importBtn,
-    pickedHint: pickedHint, modal: modal
+    pickedHint: pickedHint, modal: modal,
+    catBar: catBar, catNote: catNote, catFocus: catFocus
   };
+  loadCrawlCategories(job);
   loadCrawlItems(1);
+}
+
+/* 分类条：一个「全部」+ 每个分类一个 chip（0 条的置灰但仍列出，看得见进度）。 */
+function renderCrawlCatBar() {
+  var ui = crawlItems.ui;
+  if (!ui || !ui.catBar) { return; }
+  clear(ui.catBar);
+  var cats = crawlItems.cats || [];
+  setHidden(ui.catBar, cats.length === 0);
+  if (cats.length) {
+    ui.catBar.appendChild(crawlCatChip({ category_key: '', label: '全部' },
+                                       crawlItems.categoryKey === '', true));
+    cats.forEach(function (cat) {
+      ui.catBar.appendChild(crawlCatChip(cat,
+                                         crawlItems.categoryKey === cat.category_key,
+                                         crawlCatTotal(cat) > 0));
+    });
+  }
+  renderCrawlCatFocus();
+}
+
+function crawlCatChip(cat, active, clickable) {
+  var key = String((cat && cat.category_key) || '');
+  var label = key ? crawlCatLabel(cat) : '全部';
+  var count = key ? crawlCatTotal(cat) : crawlCatsItems();
+  var disabled = !active && !clickable;
+  var title = key ? crawlCatCountText(cat) : '看这个任务的全部条目';
+  return el('button', {
+    className: 'crawl-cat-chip' + (active ? ' is-active' : '') +
+      (disabled ? ' is-empty' : ''),
+    attrs: { type: 'button', disabled: disabled, title: title,
+             'aria-pressed': active ? 'true' : 'false' },
+    dataset: { crawlCatKey: key },
+    on: { click: function () { selectCrawlCategory(key); } }
+  }, [
+    el('span', { className: 'crawl-cat-chip-name', text: label }),
+    el('span', { className: 'crawl-cat-chip-count', text: fmtInt(count) })
+  ]);
+}
+
+function crawlCatsItems() {
+  var totals = crawlItems.totals;
+  if (totals && totals.items !== undefined && totals.items !== null) {
+    return Number(totals.items) || 0;
+  }
+  var sum = 0;
+  (crawlItems.cats || []).forEach(function (cat) { sum += crawlCatTotal(cat); });
+  return sum;
+}
+
+/* 选中某个分类 = 只看它的条目；「全部」传空串。跨页勾选不清空（键是 seq）。 */
+function selectCrawlCategory(key) {
+  var next = String(key || '');
+  if (crawlItems.categoryKey === next) { return; }
+  crawlItems.categoryKey = next;
+  crawlItems.items = [];
+  crawlItems.total = 0;
+  renderCrawlCatBar();
+  if (crawlItems.loading) { crawlItems.pendingPage = 1; return; }
+  loadCrawlItems(1);
+}
+
+/* 分类条下面那一行：看某个分类时给「下载这个分类」，看全部时只报总数。 */
+function renderCrawlCatFocus() {
+  var ui = crawlItems.ui;
+  if (!ui || !ui.catFocus) { return; }
+  clear(ui.catFocus);
+  var key = crawlItems.categoryKey;
+  var totals = crawlItems.totals;
+  if (!key) {
+    var cats = crawlItems.cats || [];
+    if (!cats.length && !totals) { setHidden(ui.catFocus, true); return; }
+    var parts = [];
+    if (totals) {
+      parts.push(fmtInt(Number(totals.categories) || 0) + ' 个分类');
+      if (Number(totals.harvested) < Number(totals.categories)) {
+        parts.push('已采到 ' + fmtInt(Number(totals.harvested) || 0) + ' 个');
+      }
+      parts.push('共 ' + fmtInt(Number(totals.items) || 0) + ' 条');
+      parts.push('可下载 ' + fmtInt(Number(totals.with_media) || 0) + ' 条');
+    } else {
+      parts.push(cats.length + ' 个分类 · 共 ' + fmtInt(crawlCatsItems()) + ' 条');
+    }
+    ui.catFocus.appendChild(el('span', { className: 'muted', text: parts.join(' · ') }));
+    setHidden(ui.catFocus, false);
+    return;
+  }
+  var cat = null;
+  (crawlItems.cats || []).forEach(function (row) {
+    if (String(row.category_key) === key) { cat = row; }
+  });
+  if (!cat) { setHidden(ui.catFocus, true); return; }
+  var ready = crawlCatReady(cat);
+  ui.catFocus.appendChild(el('span', {
+    className: 'crawl-cat-focus-name', text: crawlCatLabel(cat)
+  }));
+  ui.catFocus.appendChild(el('span', {
+    className: 'muted', text: crawlCatCountText(cat)
+  }));
+  ui.catFocus.appendChild(el('button', {
+    className: 'btn btn-primary btn-sm',
+    attrs: { type: 'button', disabled: ready <= 0,
+             title: ready > 0 ? '把这个分类的条目导入下载队列' : '这个分类还没有可下载地址' },
+    text: '下载这个分类',
+    on: { click: function () {
+      openCrawlImportModalFromItems([{ category_key: cat.category_key }]);
+    } }
+  }));
+  setHidden(ui.catFocus, false);
+}
+
+async function loadCrawlCategories(job) {
+  if (!crawlItems.ui) { return; }
+  try {
+    var data = await fetchCrawlCategories(crawlItems.jobId);
+    if (!crawlItems.ui) { return; }        // 等清单的时候窗口被关了
+    crawlItems.cats = data.cats || [];
+    crawlItems.totals = data.totals;
+    renderCrawlCatBar();
+  } catch (err) {
+    if (!crawlItems.ui) { return; }
+    setText(crawlItems.ui.catNote,
+      '分类清单没读到：' + errorMessage(err, '未知错误') + '（条目照常可以看）');
+    setHidden(crawlItems.ui.catNote, false);
+  }
 }
 
 function crawlItemsTotalPages() {
@@ -1998,6 +2195,11 @@ function syncCrawlItemsPager() {
   setHidden(ui.pager, Number(crawlItems.total) <= crawlItems.pageSize);
   setHidden(ui.tableWrap, crawlItems.items.length === 0);
   setHidden(ui.empty, crawlItems.items.length > 0);
+  if (ui.empty && crawlItems.categoryKey) {
+    setText(ui.empty, '这个分类还没有条目。');
+  } else if (ui.empty) {
+    setText(ui.empty, '这个任务还没有采集到条目。');
+  }
 }
 
 async function loadCrawlItems(page) {
@@ -2007,10 +2209,14 @@ async function loadCrawlItems(page) {
   crawlItems.loading = true;
   setHidden(ui.loading, false);
   setHidden(ui.error, true);
+  var query = '?page=' + target + '&page_size=' +
+    (crawlItems.pageSize || CRAWL_PAGE_SIZE);
+  if (crawlItems.categoryKey) {
+    query += '&category_key=' + encodeURIComponent(crawlItems.categoryKey);
+  }
   try {
     var res = await api('/api/downloads/crawls/' +
-      encodeURIComponent(crawlItems.jobId) + '/items?page=' + target +
-      '&page_size=' + (crawlItems.pageSize || CRAWL_PAGE_SIZE),
+      encodeURIComponent(crawlItems.jobId) + '/items' + query,
       { timeout: 30000 });
     crawlItems.items = (res && Array.isArray(res.items)) ? res.items : [];
     crawlItems.total = Number(res && res.total) || crawlItems.items.length;
@@ -2024,84 +2230,61 @@ async function loadCrawlItems(page) {
   } finally {
     crawlItems.loading = false;
     setHidden(ui.loading, true);
+    // 请求在跑的时候点了别的分类：这一趟的结果已经过期，补拉一次新分类的
+    if (crawlItems.pendingPage && crawlItems.ui) {
+      var pending = crawlItems.pendingPage;
+      crawlItems.pendingPage = 0;
+      loadCrawlItems(pending);
+    }
   }
+}
+
+/* 从条目弹窗跳进导入弹窗：弹窗系统不叠窗，这里先把勾选状态收好再换窗。 */
+function openCrawlImportModalFromItems(presetCats) {
+  var job = crawlItems.job || crawlJobById(crawlItems.jobId);
+  if (!job) { return; }
+  var keys = [];
+  (presetCats || []).forEach(function (cat) {
+    var key = cat && cat.category_key ? String(cat.category_key) : '';
+    if (key && keys.indexOf(key) === -1) { keys.push(key); }
+  });
+  openCrawlImportModal(job, keys);
+}
+
+function crawlJobById(jobId) {
+  var found = null;
+  crawl.jobs.forEach(function (job) {
+    if (job && String(job.job_id) === String(jobId)) { found = job; }
+  });
+  return found;
 }
 
 var crawlImport = {
-  jobId: '', agg: null, checked: {}, submitting: false, ui: null
+  jobId: '', cats: [], totals: null, onlyReady: false,
+  checked: {}, submitting: false, ui: null
 };
 
-/* 后端没有「分类清单」接口，只能从已加载的条目里按 category_key 聚合，
-   所以界面必须写清「仅统计已加载分类」，不能假装有个清单接口。 */
-async function aggregateCrawlCategories(jobId) {
-  var order = [];
-  var map = {};
-  var loaded = 0;
-  var total = 0;
-  var pages = 0;
-  for (var page = 1; page <= CRAWL_SCAN_MAX_PAGES; page += 1) {
-    var res = await api('/api/downloads/crawls/' +
-      encodeURIComponent(jobId) + '/items?page=' + page +
-      '&page_size=' + CRAWL_SCAN_PAGE_SIZE, { timeout: 30000 });
-    var items = (res && Array.isArray(res.items)) ? res.items : [];
-    if (res && res.total !== undefined && res.total !== null) {
-      total = Number(res.total) || total;
-    }
-    items.forEach(function (item) {
-      if (!item) { return; }
-      var key = item.category_key ? String(item.category_key) : '';
-      if (!key) { return; }
-      if (!map[key]) {
-        map[key] = {
-          key: key, name: item.category_name || key, items: 0, downloadable: 0
-        };
-        order.push(key);
-      }
-      map[key].items += 1;
-      if (item.media_url) { map[key].downloadable += 1; }
-    });
-    loaded += items.length;
-    pages += 1;
-    if (!items.length || items.length < CRAWL_SCAN_PAGE_SIZE) { break; }
-    if (total && loaded >= total) { break; }
-  }
-  var cats = [];
-  order.forEach(function (key) { cats.push(map[key]); });
-  // 同名不同号的分类很常见（真站实测 42 类里有 2 个同名）：只按名字显示的话，
-  // 弹窗里会出现两行一模一样的分类，用户没法挑。同名时把 category_key 路径末尾
-  // 那段标识带进标签——只有 key 能区分这两类，名字本身区分不了。
-  var nameCount = {};
-  cats.forEach(function (cat) {
-    nameCount[cat.name] = (nameCount[cat.name] || 0) + 1;
+/* 全选 / 清空 / 只看有货：三个小按钮，分类多的时候省得一个个点。 */
+function crawlPickableCats() {
+  var out = [];
+  ((crawlImport.cats) || []).forEach(function (cat) {
+    if (crawlCatReady(cat) > 0) { out.push(cat); }
   });
-  cats.forEach(function (cat) {
-    cat.label = cat.name;
-    if (nameCount[cat.name] > 1) {
-      var tail = String(cat.key).split('/').pop().split('?')[0];
-      if (tail) { cat.label = cat.name + '（' + tail + '）'; }
-    }
-  });
-  return {
-    cats: cats, loaded: loaded, total: total || loaded, pages: pages,
-    truncated: !!(total && loaded < total)
-  };
+  return out;
 }
 
-function crawlAggNote(agg) {
-  if (!agg || !(agg.cats || []).length) { return ''; }
-  if (agg.truncated) {
-    return '这个任务没有单独的分类清单接口：下面是在已加载的 ' +
-      fmtInt(agg.loaded) + ' / ' + fmtInt(agg.total) + ' 条条目里聚合出来的分类，' +
-      '仅统计已加载分类，没读到的分类不会出现在这里。';
-  }
-  return '已按该任务的全部 ' + fmtInt(agg.total) + ' 条条目聚合出 ' +
-    fmtInt(agg.cats.length) + ' 个分类。';
+function crawlVisibleCats() {
+  var cats = crawlImport.cats || [];
+  if (!crawlImport.onlyReady) { return cats; }
+  return crawlPickableCats();
 }
 
 function crawlImportCheckedKeys() {
   var keys = [];
-  ((crawlImport.agg && crawlImport.agg.cats) || []).forEach(function (cat) {
-    if (crawlImport.checked[cat.key] && cat.downloadable > 0) { keys.push(cat.key); }
+  (crawlImport.cats || []).forEach(function (cat) {
+    if (crawlImport.checked[cat.category_key] && crawlCatReady(cat) > 0) {
+      keys.push(cat.category_key);
+    }
   });
   return keys;
 }
@@ -2111,8 +2294,8 @@ function syncCrawlImportSummary() {
   if (!ui) { return; }
   var keys = crawlImportCheckedKeys();
   var ready = 0;
-  ((crawlImport.agg && crawlImport.agg.cats) || []).forEach(function (cat) {
-    if (crawlImport.checked[cat.key]) { ready += cat.downloadable || 0; }
+  (crawlImport.cats || []).forEach(function (cat) {
+    if (crawlImport.checked[cat.category_key]) { ready += crawlCatReady(cat); }
   });
   setText(ui.summary, keys.length
     ? ('将建 ' + keys.length + ' 个下载组 · 约 ' + fmtInt(ready) + ' 条') : '');
@@ -2124,39 +2307,70 @@ function syncCrawlImportSummary() {
 function renderCrawlCatRows() {
   var ui = crawlImport.ui;
   if (!ui) { return; }
-  var agg = crawlImport.agg || { cats: [] };
-  var rows = agg.cats || [];
+  var rows = crawlVisibleCats();
   clear(ui.rowsHost);
   setHidden(ui.loading, true);
   setHidden(ui.empty, rows.length > 0);
   setHidden(ui.rowsHost, rows.length === 0);
   rows.forEach(function (cat) {
+    var key = String(cat.category_key);
+    var ready = crawlCatReady(cat);
     var box = el('input', {
-      attrs: { type: 'checkbox', 'aria-label': '导入分类 ' + (cat.label || cat.name) }
+      attrs: { type: 'checkbox', 'aria-label': '导入分类 ' + crawlCatLabel(cat) }
     });
-    box.checked = !!crawlImport.checked[cat.key];
-    box.disabled = cat.downloadable <= 0;
+    box.checked = !!crawlImport.checked[key];
+    box.disabled = ready <= 0;
     box.addEventListener('change', function () {
-      crawlImport.checked[cat.key] = !!(box.checked && cat.downloadable > 0);
+      crawlImport.checked[key] = !!(box.checked && ready > 0);
       syncCrawlImportSummary();
     });
-    ui.rowsHost.appendChild(el('label', {
-      className: 'crawl-cat' + (cat.downloadable > 0 ? '' : ' crawl-cat-empty')
-    }, [
+    var kids = [
       box,
-      el('span', { className: 'crawl-cat-name', text: cat.label || cat.name }),
-      el('span', {
-        className: 'muted crawl-cat-count',
-        text: cat.downloadable > 0
-          ? ('可下载 ' + fmtInt(cat.downloadable) + ' 条 · 共 ' + fmtInt(cat.items) + ' 条')
-          : '无可下载条目'
-      })
-    ]));
+      el('span', { className: 'crawl-cat-name', text: crawlCatLabel(cat) }),
+      el('span', { className: 'muted crawl-cat-count',
+                   text: crawlCatCountText(cat) })
+    ];
+    if (ready > 0) {
+      // 弹窗里也能一眼挑单个分类：勾上它就只剩它，省得先「清空」再勾
+      kids.push(el('button', {
+        className: 'btn btn-link btn-sm crawl-cat-only',
+        attrs: { type: 'button', title: '只导入这个分类' },
+        text: '只下这个',
+        on: { click: function () {
+          crawlImport.checked = {};
+          crawlImport.checked[key] = true;
+          renderCrawlCatRows();
+        } }
+      }));
+    }
+    ui.rowsHost.appendChild(el('label', {
+      className: 'crawl-cat' + (ready > 0 ? '' : ' crawl-cat-empty')
+    }, kids));
   });
-  var note = crawlAggNote(agg);
-  setText(ui.note, note);
-  setHidden(ui.note, !note);
+  setText(ui.note, crawlCatNote());
+  setHidden(ui.note, !crawlCatNote());
   syncCrawlImportSummary();
+}
+
+/* 顶部那行总账：分类数 / 已采到几个 / 条数 / 可下载条数。 */
+function crawlCatNote() {
+  var totals = crawlImport.totals;
+  var cats = crawlImport.cats || [];
+  if (!cats.length) { return ''; }
+  if (!totals) {
+    return '共 ' + cats.length + ' 个分类。';
+  }
+  var parts = [fmtInt(Number(totals.categories) || cats.length) + ' 个分类'];
+  var harvested = Number(totals.harvested) || 0;
+  if (harvested < Number(totals.categories)) {
+    parts.push('已采到条目 ' + fmtInt(harvested) + ' 个');
+  }
+  parts.push('共 ' + fmtInt(Number(totals.items) || 0) + ' 条');
+  parts.push('可下载 ' + fmtInt(Number(totals.with_media) || 0) + ' 条');
+  var failed = Number(totals.failed) || 0;
+  if (failed) { parts.push('未取到地址 ' + fmtInt(failed) + ' 条'); }
+  parts.push('数量按库里已入库的条目统计');
+  return parts.join(' · ');
 }
 
 /* 「按分类导入」：默认勾所有有可下载地址的分类；
@@ -2178,7 +2392,7 @@ async function openCrawlImportModal(job, presetKeys) {
     attrs: { type: 'button' }, text: '关闭',
     on: { click: function () { closeModal(true); } } });
   var summary = el('span', { className: 'muted crawl-import-summary', text: '' });
-  var loading = el('div', { className: 'state-box', text: '正在汇总分类…' });
+  var loading = el('div', { className: 'state-box', text: '正在读取分类…' });
   var empty = el('div', { className: 'state-box state-empty',
                           text: '这个任务还没有采集到条目。' });
   hide(empty);
@@ -2186,9 +2400,36 @@ async function openCrawlImportModal(job, presetKeys) {
   hide(error);
   var note = el('p', { className: 'hint crawl-agg-note', text: '' });
   hide(note);
+  // 分类多的时候（真站 42 类）先只看有货的，勾起来省事
+  var onlyReadyInput = el('input', { attrs: { type: 'checkbox' } });
+  onlyReadyInput.checked = false;
+  onlyReadyInput.addEventListener('change', function () {
+    crawlImport.onlyReady = !!onlyReadyInput.checked;
+    renderCrawlCatRows();
+  });
+  var pickAllBtn = el('button', { className: 'btn btn-link btn-sm',
+    attrs: { type: 'button' }, text: '全选有货',
+    on: { click: function () {
+      crawlPickableCats().forEach(function (cat) {
+        crawlImport.checked[String(cat.category_key)] = true;
+      });
+      renderCrawlCatRows();
+    } } });
+  var clearBtn = el('button', { className: 'btn btn-link btn-sm',
+    attrs: { type: 'button' }, text: '清空',
+    on: { click: function () {
+      crawlImport.checked = {};
+      renderCrawlCatRows();
+    } } });
+  var toolbar = el('div', { className: 'crawl-cat-toolbar' }, [
+    el('label', { className: 'check' }, [onlyReadyInput,
+      el('span', { text: '只看有可下载地址的分类' })]),
+    pickAllBtn, clearBtn
+  ]);
+  hide(toolbar);
   var rowsHost = el('div', { className: 'crawl-cats' });
   var body = el('div', {}, [
-    loading, error, empty, rowsHost, note,
+    loading, error, empty, note, toolbar, rowsHost,
     el('div', { className: 'modal-section' }, [
       el('div', { className: 'modal-section-title', text: '导入为下载组' }),
       el('div', { className: 'field' }, [el('label', { text: '组名前缀' }), prefixInput]),
@@ -2212,22 +2453,26 @@ async function openCrawlImportModal(job, presetKeys) {
     note: note, prefixInput: prefixInput, serialInput: serialInput,
     importBtn: importBtn, summary: summary, modal: modal
   };
+  crawlImport.onlyReady = false;
   try {
-    var agg = await aggregateCrawlCategories(String(job.job_id));
+    // 数量来自后端的分类清单接口（库里 GROUP BY 的真实数），不再翻条目自己数
+    var data = await fetchCrawlCategories(String(job.job_id));
     if (!crawlImport.ui) { return; }   // 等分类的时候窗口被关了就别再画
     crawlImport.jobId = String(job.job_id);
-    crawlImport.agg = agg;
+    crawlImport.cats = data.cats || [];
+    crawlImport.totals = data.totals;
     crawlImport.checked = {};
     var preset = (Array.isArray(presetKeys) && presetKeys.length) ? presetKeys : null;
-    agg.cats.forEach(function (cat) {
-      var hit = !preset || preset.indexOf(cat.key) !== -1;
-      crawlImport.checked[cat.key] = cat.downloadable > 0 && hit;
+    crawlImport.cats.forEach(function (cat) {
+      var hit = !preset || preset.indexOf(String(cat.category_key)) !== -1;
+      crawlImport.checked[String(cat.category_key)] = crawlCatReady(cat) > 0 && hit;
     });
+    setHidden(toolbar, crawlImport.cats.length === 0);
     renderCrawlCatRows();
   } catch (err) {
     if (!crawlImport.ui) { return; }
     setHidden(crawlImport.ui.loading, true);
-    setText(crawlImport.ui.error, errorMessage(err, '汇总分类失败。'));
+    setText(crawlImport.ui.error, errorMessage(err, '读取分类清单失败。'));
     setHidden(crawlImport.ui.error, false);
   }
 }

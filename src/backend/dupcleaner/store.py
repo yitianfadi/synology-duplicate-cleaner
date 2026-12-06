@@ -2525,6 +2525,45 @@ class Store(object):
             " GROUP BY category_key ORDER BY first_seq ASC", (job_id,))
         return [dict(row) for row in rows]
 
+    def crawl_category_totals(self, job_ids):
+        """每个任务各采了多少条（任务列表每行显示数量用，v0074）。
+
+        一条 ``GROUP BY job_id`` 把多个任务一起算完：任务上限就是
+        ``config.CRAWL_JOB_LIMIT_DEFAULT``（默认 50），不做分页也不做上限保护。
+        回 ``{job_id: {"items": n, "with_media": n, "categories": n}}``；
+        库里没有条目的任务不出现在结果里（界面按 0 处理，别在这里补空行）。
+        非法 ID 直接跳过（列表里混进脏数据不该让整页 500）。
+        """
+        ids = []
+        for job_id in (job_ids or ()):
+            try:
+                ids.append(self._check_generic_job_id(job_id))
+            except ApiError:
+                continue
+        result = {}
+        if not ids:
+            return result
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.db.query(
+            "SELECT job_id, COUNT(*) AS total,"
+            " SUM(CASE WHEN media_url IS NOT NULL AND media_url<>''"
+            "     THEN 1 ELSE 0 END) AS with_media,"
+            " COUNT(DISTINCT category_key) AS categories"
+            " FROM crawl_items WHERE job_id IN (%s) GROUP BY job_id"
+            % placeholders, tuple(ids))
+        for row in rows:
+            stats = {}
+            for key in ("total", "with_media", "categories"):
+                try:
+                    stats[key] = int(row[key])
+                except (TypeError, ValueError, KeyError):
+                    stats[key] = 0
+            result[str(row["job_id"])] = {
+                "items": stats["total"],
+                "with_media": stats["with_media"],
+                "categories": stats["categories"]}
+        return result
+
 
     # ------------------------------------------------------------------
     # 字幕批次（schema v6 / docs/SUBTITLE_BATCH_CONTRACT.md §7.3）

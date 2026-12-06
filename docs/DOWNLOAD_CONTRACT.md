@@ -548,9 +548,10 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
 | `POST` | `/api/downloads/crawls` | §20.1 的 payload；**留空的上限与节流字段不进 body**（缺省即不限 / 即跟随全局） | `{"job": 任务快照}`（界面读 `res.job` 直接把新任务插进列表；快照里那六个节流键回的是**用户填的原样**，`null` = 跟随全局） |
-| `GET` | `/api/downloads/crawls` | `?status=active\|all`（可选） | `{"jobs": [任务快照], "defaults": {…}}`，`jobs` 按创建时间倒序；`defaults` 见下面一段（**界面预填就靠它，别在前端写死数字**） |
+| `GET` | `/api/downloads/crawls` | `?status=active\|all`（可选） | `{"jobs": [任务快照], "defaults": {…}}`，`jobs` 按创建时间倒序；`defaults` 见下面一段（**界面预填就靠它，别在前端写死数字**）；v0074 起每条快照多一个 `stats` 键（§20.7.1） |
 | `GET` | `/api/downloads/crawls/{job_id}` | — | `{"job": {"job_id","status","payload","progress","created_epoch","updated_epoch"}}`（界面只用列表端点，这条留着排障）。同一个 `job` 里还摊平了与载荷同名的六个节流键，回的是**这个任务真正会用的值**（覆盖优先，永远是数字、不会是 `null`）——列表端点看「用户填了什么」，详情端点看「实际会怎么跑」 |
-| `GET` | `/api/downloads/crawls/{job_id}/items` | `?page=1&page_size=20`（`page_size` 上限 100）、可选 `&category_key=` | `{"items": [条目], "total": N, "page": N, "page_size": N}`——**界面靠 `total` 翻页并从已加载条目聚合分类** |
+| `GET` | `/api/downloads/crawls/{job_id}/items` | `?page=1&page_size=20`（`page_size` 上限 100）、可选 `&category_key=` （只看一个分类，`total` 是过滤后的数） | `{"items": [条目], "total": N, "page": N, "page_size": N}` ——**界面靠 `total` 翻页；分类与数量走 `/categories`，不再从已加载条目聚合（v0074）** |
+| `GET` | `/api/downloads/crawls/{job_id}/categories` | — | `{"job_id", "categories": [分类行], "totals": {…}}` （§20.7.1；**必须注册在通配 `{job_id}` 之前**，否则被当成任务 ID） |
 | `POST` | `/api/downloads/crawls/{job_id}/cancel` | — | `{"job": 任务快照}`（`status` 转 `cancelling` / `cancelled`），已采条目保留 |
 | `POST` | `/api/downloads/crawls/{job_id}/import` | `{"category_keys": ["…"] \| null, "group_prefix": "", "serial": true}` | `{"groups": [{"group_id","group_title","url_count"}], "skipped": [{"category_name","reason"}]}`（界面按这两键统计「导入 N 组 / 共 X 条 / 跳过 M 类」） |
 
@@ -641,6 +642,57 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 
 采集任务 `done` 也不会自动下发——规模是硬约束：实测**单个**分类就有 409 条，按 §18 实测单条约 1.1 GiB 算就是 **~450 GiB**；一个入口页能枚举出 42 个分类，整站外推上万条、**TB 级**，而取址阶段的请求量也在万级（逐条约 2 次请求）。所以必须由人工挑分类导入。
 
+### 20.7.1 分类清单与按分类下载（v0074）
+
+界面要回答两个问题：**每个分类采到多少条**、**能不能直接照分类下手**。数量必须
+数全，所以走后端而不是前端聚合：
+
+```jsonc
+GET /api/downloads/crawls/{job_id}/categories
+{"job_id": "crawl-…",
+ "categories": [
+   {"category_key": "…/71.html",     // 与条目的 category_key、采集计划的 page_key 同值
+    "category_name": "分类名",        // 库里的原值
+    "label": "分类名（71.html）",     // 显示用；重名时才带 key 尾段
+    "total": 409, "with_media": 405,  // 共多少条 / 其中多少条有媒体地址
+    "failed": 4, "first_seq": 1,      // 解析失败的条数 / 这一类最早的入库序号
+    "harvested": true}],              // 库里有没有条目（false = 计划里但还没采到）
+ "totals": {"categories": 42, "harvested": 17,
+            "items": 3412, "with_media": 3390, "failed": 22}}
+```
+
+- **数量来自库**：一条 `GROUP BY category_key`（`store.crawl_item_groups`），
+  不是前端翻页数出来的。此前界面只能读前 10 页 × 50 条自行聚合，超出就截断并
+  在弹窗里写「仅统计已加载分类」——真站 42 类几千条根本数不全，这条已废除。
+- **排序**照采集顺序（`first_seq`），即任务里的分类计划顺序。
+- **跑一半也列全**：任务进行中时，把「计划里已发现但还没采到条目」的分类一并
+  列出（`harvested=false`、`total=0`），界面置灰显示 0，于是能看见
+  「42 类里采到 17 类」的进度；计划外的分类（站点改版等）接在后面，不吞掉。
+- **重名分类**（实测 42 类里有 2 个同名）：`label` 带上 `category_key` 末尾那段
+  以便区分；**提交仍用 `category_key`**，`label` 只作显示。
+- 任务还在 `queued`（尚未发现分类）时回空清单 + 全 0 `totals`，不是错误。
+
+任务列表那端不新开路由：`GET /api/downloads/crawls` 的每条快照多一个
+`stats` 键 —— `{"items": N, "with_media": N, "categories": N}`，由
+`store.crawl_category_totals(job_ids)` 一条 `GROUP BY job_id` 一起算出（任务上限
+就是 §20.1 的 `CRAWL_JOB_LIMIT`，不做 N+1）；查不到或查询异常时回全 0，
+**不许连累整个列表**。任务行据此显示「已采 N 条 · M 个分类 · 可下载 K 条」。
+
+界面口径：
+
+- 任务行多一行统计（`stats.items` 为 0 就不占行）。
+- 「采集条目」弹窗顶部是分类条：一个「全部」+ 每个分类一个圆片
+  （名字 + 条数，`total=0` 的置灰但保留）。点圆片 = 用
+  `/items?category_key=` 只看这一类；下方一行给这一类的
+  「可下载 X · 共 Y ·（失败 Z）」与**「下载这个分类」**按钮
+  （没有可下载地址时禁用）。跨页勾选按 `seq` 保留，换分类不清空。
+- 「按分类导入」弹窗的分类清单改吃这个接口：顶部一行总账
+  （分类数 / 已采到几个 / 共多少条 / 可下载多少条），加「只看有可下载地址的
+  分类」开关与「全选有货 / 清空」，每行还可「只下这个」。默认仍勾所有有货的
+  分类；从条目弹窗带 `presetKeys` 进来时只勾那些。
+- 导入本身仍走 §20.7 的 `/import`，**语义一个字没改**：一个分类一个下载组、
+  无地址的分类跳过、采集完不自动下发。
+
 ### 20.8 非目标
 
 不做 JavaScript 渲染（入口壳靠读内联脚本里的跳转候选解决，真需要渲染仍走 §14 的「粘贴源码」接口）；不同时跑多个采集任务、不做多站并发；不自动下载、不自动重试整站；不改全局 `download_concurrency`；不做跨任务共享的站点缓存。
@@ -648,6 +700,8 @@ Cookie 等敏感选项在返回时只给 `cookie_set`。
 ### 20.9 测试
 
 `src/backend/tests/test_v0071_catalog_parse.py`（离线，纯 HTML 片段）：入口壳三种 JS 写法 + 中文相对路径解析、`<meta refresh>`、跨域入口剔除；`same_host`（大小写、`www.` 算外部、显式端口、punycode、相对地址）；`filter_same_host`（广告外链跳过且 `skipped` 计数、去重）；`extract_categories`（42 类规模、数字锚与分页链接不当分类、条目目录排除）；`play_url_candidates`（同 id 带 `-1-1` 排第一、跨域剔除、无候选回空）；去掉站点专有词后仍能认出无容器的条目。
+
+`src/backend/tests/test_v0074_crawl_categories.py`（离线，复用 v0071 的假站与假 catalog）：分类计数与库里条目逐条对得上、无可下载地址的分类照样列出（`with_media=0`）、重名分类 `label` 可区分、排队中的任务回空清单、未知任务 404、**跑到一半时计划里的分类以 `harvested=false` 出现**、`list()` 每行 `stats`、`store.crawl_category_totals` 跳过非法 ID、以及**路由顺序死线**（`/categories` 必须排在通配 `{job_id}` 之前）。
 
 `src/backend/tests/test_v0071_crawl_jobs.py`（离线：`http.server` 假站 + 中文路径路由）：任务生命周期与 `progress` 计数、入口壳 → 落地 → 42 类 → 每类多页全入库、`max_pages=null` 不受 50 页限制、同域过滤计数、永远有下一页的假站触发 `safety_cap`、取消保留数据、换 service 实例（同库）重启续跑不重复入库、按分类成组导入（组名=分类名、`serial=true`、无地址分类跳过、**采集完不自动下发**）、中文入口路径必须 percent-encode 才命中。
 

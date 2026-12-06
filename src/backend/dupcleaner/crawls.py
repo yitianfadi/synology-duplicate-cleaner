@@ -1458,16 +1458,32 @@ class CatalogCrawlService(object):
     def list(self, user):
         """列任务（新的在前）+ 界面预填用的 ``defaults``。
 
-        ``user`` 与其它接口保持一致，不按用户过滤。``defaults`` 是**新增键**，
-        老前端忽略即可；搭在这里是为了不新开路由（``/api/downloads/crawls/{job_id}``
-        是通配，加一条就得抢在它前面注册，容易踩顺序）。
+        ``user`` 与其它接口保持一致，不按用户过滤。``defaults`` 与每条任务的
+        ``stats`` 都是**新增键**，老前端忽略即可；搭在这里是为了不再新开路由
+        （``/api/downloads/crawls/{job_id}`` 是通配，加一条就得抢在它前面注册，
+        容易踩顺序）。``stats`` = 这个任务在库里的 ``{items, with_media,
+        categories}``，任务行直接显示「采到多少条 / 多少个分类」。
         """
         del user
         with self._lock:
             jobs = list(self._jobs.values())
         jobs.sort(key=lambda job: job.created_epoch or 0, reverse=True)
-        return {"jobs": [job.snapshot() for job in jobs],
-                "defaults": self.defaults()}
+        # v0074：每行带「采到多少条 / 多少个分类 / 多少条能下」——一条 GROUP BY
+        # 把所有任务一起算完（任务数上限就是 CRAWL_JOB_LIMIT，不用怕 N+1）。
+        # 查询挂了也不能连累整个列表：统计缺失就按 0 显示。
+        try:
+            stats = self.store.crawl_category_totals(
+                [job.job_id for job in jobs])
+        except Exception:
+            logger.exception(u"采集任务统计查询失败")
+            stats = {}
+        rows = []
+        for job in jobs:
+            data = job.snapshot()
+            data["stats"] = stats.get(job.job_id) or {
+                "items": 0, "with_media": 0, "categories": 0}
+            rows.append(data)
+        return {"jobs": rows, "defaults": self.defaults()}
 
     def detail(self, user, job_id):
         """单个任务的进度（带 steps 与分类计划，界面轮询就用它）。
@@ -1508,6 +1524,97 @@ class CatalogCrawlService(object):
             limit=page_size)
         return {"items": rows, "total": total, "page": page,
                 "page_size": page_size}
+
+    # v0074：分类清单（界面要看得见「每个分类采到多少条」，也要能照着分类下手）
+    def categories(self, user, job_id):
+        """这个任务采到的分类与各分类条数（下载页的两个弹窗都靠它）。
+
+        **数的是库里的条目**，不是前端翻出来的：以前界面只能一页页读条目自己数，
+        翻到上限就截断，真站几十个分类根本数不全。这里直接一条 ``GROUP BY`` 出全量。
+
+        排序照采集顺序（库里 ``first_seq``）；任务还在跑的时候，把「已发现但还没
+        采到条目」的分类也列出来（``harvested=false``、``total=0``），这样能看到
+        「42 类里采到 17 类」的进度，也不会以为漏了分类。计划里的 key 与条目里的
+        ``category_key`` 是同一个值（都来自分类落地页的 ``page_key``）。
+
+        同名分类很常见（实测 42 类里有 2 个重名）：``label`` 在重名时把 key 的末尾
+        那段带上去，界面显示 ``label``、提交仍用 ``category_key``。
+        """
+        job = self._get(job_id)
+        groups = self.store.crawl_item_groups(job_id) or []
+        by_key = {}
+        for group in groups:
+            key = str(group.get("category_key") or u"")
+            if key:
+                by_key[key] = group
+        rows = []
+        for category in (job.progress.get("categories") or []):
+            if not isinstance(category, dict):
+                continue
+            key = str(category.get("page_key") or u"")
+            if not key:
+                continue
+            group = by_key.pop(key, None)
+            if group is not None:
+                rows.append(self._category_row(key, group))
+            else:
+                # 计划里有、库里还没条目：正在采 / 还没轮到，照样列出来（0 条）
+                name = str(category.get("name") or key)
+                rows.append({
+                    "category_key": key,
+                    "category_name": name,
+                    "label": name,
+                    "total": 0, "with_media": 0, "failed": 0,
+                    "first_seq": 0, "harvested": False})
+        # 计划外的分类（站点改版、条目是别的入口采到的）不能吞掉，接在后面
+        for key in sorted(by_key):
+            group = by_key.get(key)
+            if group:
+                rows.append(self._category_row(key, group))
+        self._label_categories(rows)
+        totals = {"categories": len(rows), "harvested": 0, "items": 0,
+                  "with_media": 0, "failed": 0}
+        for row in rows:
+            if row["total"]:
+                totals["harvested"] += 1
+            totals["items"] += row["total"]
+            totals["with_media"] += row["with_media"]
+            totals["failed"] += row["failed"]
+        return {"job_id": job_id, "categories": rows, "totals": totals}
+
+    @staticmethod
+    def _category_row(key, group):
+        """库里的分类汇总 → 界面行（字段一次给全，界面不用判缺键）。"""
+        def _int(value):
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+        return {
+            "category_key": key,
+            "category_name": str(group.get("category_name") or key),
+            "label": str(group.get("category_name") or key),
+            "total": _int(group.get("total")),
+            "with_media": _int(group.get("with_media")),
+            "failed": _int(group.get("failed")),
+            "first_seq": _int(group.get("first_seq")),
+            "harvested": _int(group.get("total")) > 0,
+        }
+
+    @staticmethod
+    def _label_categories(rows):
+        """重名分类的 ``label`` 带上 key 末尾那段（只有 key 能区分这两个分类）。"""
+        counts = {}
+        for row in rows:
+            name = row["category_name"]
+            counts[name] = counts.get(name, 0) + 1
+        for row in rows:
+            label = row["category_name"]
+            if counts.get(label, 0) > 1:
+                tail = str(row["category_key"]).split("/")[-1].split("?")[0]
+                if tail:
+                    label = u"%s（%s）" % (label, tail)
+            row["label"] = label
 
     def cancel(self, user, job_id):
         """取消：排队中的直接出队，在跑的下一个检查点退出；**已采到的条目保留**。"""

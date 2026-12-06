@@ -359,6 +359,10 @@ class Api(object):
             ("GET", re.compile(
                 r"^/api/downloads/crawls/(?P<job_id>[^/]+)/items$"),
              self._crawl_items, False),
+             # v0074：分类清单（每个分类采到多少条）——同样要排在通配 {job_id} 之前
+             ("GET", re.compile(
+                 r"^/api/downloads/crawls/(?P<job_id>[^/]+)/categories$"),
+              self._crawl_categories, False),
             ("GET", re.compile(
                 r"^/api/downloads/crawls/(?P<job_id>[^/]+)$"),
              self._crawl_detail, False),
@@ -833,6 +837,12 @@ class Api(object):
             page=_query_int(request, "page", 1),
             page_size=_query_int(request, "page_size", 50),
             category_key=request.query_last("category_key") or None))
+
+    def _crawl_categories(self, request, session, params):
+        # v0074：这个任务采到的分类与各分类条数（下载页弹窗直接照着分类下手）
+        self._require_download_admin(session)
+        return json_response(self._crawl_service().categories(
+            session.user, params["job_id"]))
 
     def _crawl_detail(self, request, session, params):
         self._require_download_admin(session)
