@@ -1,6 +1,6 @@
 # 打包、部署与运维（DSM 7 SPK）
 
-> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0075` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
+> 套件名：`DuplicateCleaner` · 版本：`1.1.0-0076` · 架构：`noarch`（Python 代码；内置 x86_64/aarch64 FFmpeg 二进制，运行时按 `uname -m` 选择）
 > 产物：`dist/DuplicateCleaner-1.1.0-0073.spk` + SHA256 校验文件
 
 ## 1. 运行依赖与前置条件

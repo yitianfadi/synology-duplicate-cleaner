@@ -1,6 +1,6 @@
 # 功能总览（按功能 / 关键词检索）
 
-> 基线版本 **1.1.0-0075**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
+> 基线版本 **1.1.0-0076**。本文是「按功能找东西」的总入口：每一节先给**搜索关键词**（中英文同义词，GitHub 搜索、`Ctrl+F` 都能命中），再给入口、接口、设置键、契约文档与源码位置。
 > 只看安装与使用：[README](../README.md)；看历史版本：[CHANGELOG](CHANGELOG.md)；看接口细节：各 `*_CONTRACT.md`。
 
 ## 0. 关键词速查表
@@ -155,7 +155,7 @@
 | 队列与控制 | `GET /api/downloads/queue`、`{id}/pause|resume|cancel|retry` | 并发 1–4（默认 2）、优先级、批量操作、CSV 导出 | 同上 |
 | 清空已完成 / 失败 | `POST /api/downloads/bulk`（`action=clear_finished`） | 删除已完成或失败/已取消任务记录，**保留已下载文件** | 同上 §18 |
 | 本地化目录 | 任务设置 | 输出目录必须在共享文件夹内；子目录模板；`.dcpart` 原子改名 | 同上 |
-| 命名模板 | `download_name_template` | `{title}{site}{date}{height}{season}{episode}…` | 同上 §15.4 |
+| 命名模板 | `download_name_template` | `{title}{site}{date}{height}{season}{episode}…`；产物名按**字节**裁到 238 字节主体（v0076，见 §15.4） | 同上 §15.4 |
 | 分时限速 | `download_offpeak_*` | 低谷窗口换档，支持跨零点 | 同上 §15.3 |
 
 ### 5.4 播放网页解析与登录态
