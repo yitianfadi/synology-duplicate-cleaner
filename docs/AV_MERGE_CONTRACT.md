@@ -59,6 +59,7 @@
 - `delete_source=true` 必须带 `confirm="DELETE SOURCE"`（可在顶层或 options 里），且只在产物校验通过后执行。
 - `output_mode`：`alongside`（第一个视频所在目录）/`fixed`/`subdir`；`fixed`/`subdir` 必须给 `output_dir`。
 - `name_template` 支持 `{name}`（第一个视频的文件名，不含扩展名）与 `{date}`；非法字符替换为 `_`。
+- **产物名长度按字节算（v0076）**：主体上限 `255 − 中间态后缀(.dcpart, 7) − 判重后缀「 (999)」(6) − 扩展名`，`.mp4`/`.mkv` 时均为 238 字节；扩展名完整保留，裁剪落在完整字符边界上。`output_subdir` 同样按 255 字节裁。
 
 ## 4. 校验与安全
 

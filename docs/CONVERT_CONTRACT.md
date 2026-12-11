@@ -161,7 +161,7 @@ CREATE INDEX idx_convert_jobs_status ON convert_jobs(status, created_epoch);
 | `convert_offpeak_enabled` | `false` | bool |
 | `convert_offpeak_start` | `01:00` | HH:MM |
 | `convert_offpeak_end` | `07:00` | HH:MM（可跨零点） |
-| `convert_name_template` | `{name}` | 无路径分隔符；占位符 `{name}{preset}{date}` |
+| `convert_name_template` | `{name}` | 无路径分隔符；占位符 `{name}{preset}{date}`；产物名主体按字节裁到 238 字节（v0076，见 §命名） |
 | `convert_auto_scan` | `false` | bool |
 | `convert_auto_subtitle` | `false` | bool |
 
@@ -189,7 +189,9 @@ CREATE INDEX idx_convert_jobs_status ON convert_jobs(status, created_epoch);
 
 - 输出位置：`alongside`（源目录，默认）/ `fixed`（`convert_output_dir`）/
   `subdir`（`convert_output_dir/convert_output_subdir`）；目录必须可写，必要时自动创建。
-- 命名：`convert_name_template` 渲染 + 预设扩展名。
+- 命名：`convert_name_template` 渲染 + 预设扩展名。**长度按字节算（v0076）**：主体上限
+  `255 − 中间态后缀(.dcpart, 7) − 判重后缀「 (999)」(6) − 扩展名` = 238 字节，扩展名完整保留，
+  裁剪落在完整字符边界上（不会把汉字砍成半个字节）。
 - 同名策略（v0061）：`trash`（默认）= 覆盖，旧产物先移入
   `<共享文件夹>/#duplicate-cleaner-trash/<时间戳>/<相对路径>` 并登记回收站清单；
   `rename` = `名称 (2).ext`；`skip` = 跳过；`overwrite` = 直接覆盖（旧的不可恢复）。

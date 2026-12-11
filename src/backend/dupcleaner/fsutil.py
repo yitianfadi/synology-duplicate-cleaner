@@ -258,6 +258,35 @@ def nearest_existing_ancestor(path):
         current = parent
 
 
+# 文件系统「单个路径组件」上限：ext4 / btrfs / xfs 都是 255 **字节**，不是字符。
+# 一个汉字在 UTF-8 里占 3 字节，所以按字符裁长度会越界，open() 直接给
+# ENAMETOOLONG（"File name too long"）。产物命名一律走 truncate_bytes()。
+NAME_MAX_BYTES = 255
+
+
+def truncate_bytes(text, budget):
+    """把文本裁到 budget **字节**以内，且落在完整字符边界上。
+
+    直接按字节切会切断多字节字符（例如把一个汉字砍掉尾字节），文件名会变成
+    不可解码的乱码；这里用 errors="ignore" 丢掉残缺的尾巴字节。
+    budget <= 0 时返回空串（调用方自己保证兜底名）。
+    """
+    raw = text if isinstance(text, str) else u""
+    try:
+        budget = int(budget)
+    except (TypeError, ValueError):
+        budget = 0
+    if budget <= 0:
+        return u""
+    try:
+        data = raw.encode("utf-8")
+    except UnicodeEncodeError:
+        data = raw.encode("utf-8", "ignore")
+    if len(data) <= budget:
+        return raw
+    return data[:budget].decode("utf-8", "ignore")
+
+
 def validate_plain_filename(name):
     """校验从日志/文件列表里拿到的文件名（防路径穿越）。"""
     if not name or not isinstance(name, str):

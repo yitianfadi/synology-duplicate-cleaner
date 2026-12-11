@@ -38,10 +38,10 @@ import uuid
 
 from . import config, hwaccel
 from .errors import ApiError, invalid, not_found
-from .fsutil import (check_path_safety, extension_of, has_symlink_component,
-                     is_dir_nofollow, is_hidden_name, is_regular_file,
-                     is_safe_dir_name, is_system_name, is_under, path_key,
-                     writable_dir)
+from .fsutil import (NAME_MAX_BYTES, check_path_safety, extension_of,
+                     has_symlink_component, is_dir_nofollow, is_hidden_name,
+                     is_regular_file, is_safe_dir_name, is_system_name,
+                     is_under, path_key, truncate_bytes, writable_dir)
 from .timeutil import display_time, iso_local
 from .video_similarity import (DURATION_RE, FFmpegTool, VideoSkip, VideoStopped,
                                VideoTimeout, parse_media_streams)
@@ -69,8 +69,18 @@ STAGE_LABELS = {
     "done": u"完成",
 }
 
-_NAME_MAX = 120
+# v0076：产物名长度按 **字节** 算——单个路径组件上限 255 字节，汉字占 3 字节。
+# 预算要扣掉写盘时额外拼上的两样：中间态后缀 `.dcpart`、判重后缀「 (999)」。
+_NAME_MAX = NAME_MAX_BYTES
+_NAME_RESERVE_BYTES = (len(config.CONVERT_PART_EXT.encode("utf-8"))
+                       + len(u" (999)".encode("utf-8")))
 _BAD_NAME_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
+
+
+def _name_budget(ext):
+    """产物名主体（不含扩展名）可用的字节数。"""
+    ext_bytes = len((ext or u"").encode("utf-8"))
+    return max(1, _NAME_MAX - _NAME_RESERVE_BYTES - ext_bytes)
 _PIX_FMT_RE = re.compile(
     r"\b(yuv[a-z0-9_]+|nv12|nv21|p010[a-z]*|p016[a-z]*|rgb[a-z0-9_]*"
     r"|gray[a-z0-9_]*)\b")
@@ -1366,9 +1376,11 @@ class ConvertService(object):
         text = _BAD_NAME_RE.sub("_", text).strip(" .")
         if not text:
             text = stem or u"output"
-        if len(text) > _NAME_MAX:
-            text = text[:_NAME_MAX]
-        target = os.path.join(output_dir, text + preset["ext"])
+        # v0076：先定扩展名再按字节裁主体（预算已扣掉 .dcpart 与判重后缀），
+        # 扩展名永远完整保留。
+        ext = preset["ext"]
+        text = truncate_bytes(text, _name_budget(ext))
+        target = os.path.join(output_dir, text + ext)
         overwrite = (options.get("overwrite")
                      or settings.get("convert_overwrite")
                      or config.CONVERT_OVERWRITE_DEFAULT)

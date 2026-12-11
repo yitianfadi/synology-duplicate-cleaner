@@ -47,7 +47,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import catalog, config, dash, hls, pageparse, timeutil
 from .errors import ApiError, invalid, not_found, path_not_allowed
-from .fsutil import (check_path_safety, is_safe_dir_name, writable_dir)
+from .fsutil import (NAME_MAX_BYTES, check_path_safety, is_safe_dir_name,
+                     truncate_bytes, writable_dir)
 from .video_similarity import (FFmpegTool, VideoSkip, VideoStopped,
                                VideoTimeout)
 
@@ -79,8 +80,22 @@ _READ_CHUNK = 256 * 1024
 _MAX_URL_LEN = 8192
 _MAX_PLAYLIST_BYTES = 4 * 1024 * 1024
 _MAX_ERROR_CHARS = 400
-_NAME_MAX = 120
+# v0076：产物名长度按 **字节** 算——ext4/btrfs 单个路径组件上限 255 字节，
+# 一个汉字在 UTF-8 里占 3 字节，按字符裁到 120 个汉字就是 360 字节，
+# open() 直接 ENAMETOOLONG（"File name too long"），而且只在合并那一步才暴露。
+# 除了最终文件名，写盘过程还会额外拼两样东西，都得从预算里扣掉：
+#   1. 中间态后缀 `<产物名>.dcpart`（直下与合并都先写它）；
+#   2. 判重后缀「 (2)」——重名时插在扩展名前面，最多到 (199)。
+_NAME_MAX = NAME_MAX_BYTES
+_NAME_RESERVE_BYTES = (len(config.DOWNLOAD_PART_EXT.encode("utf-8"))
+                       + len(u" (199)".encode("utf-8")))
 _BAD_NAME_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
+
+
+def _name_budget(ext):
+    """产物名主体（不含扩展名）可用的字节数。"""
+    ext_bytes = len((ext or u"").encode("utf-8"))
+    return max(1, _NAME_MAX - _NAME_RESERVE_BYTES - ext_bytes)
 _QUERY_RE = re.compile(r"\?[^\s'\"]*")
 
 # v0070 列表页批量导入（docs/DOWNLOAD_CONTRACT.md §19）
@@ -172,22 +187,28 @@ def _parse_retry_after(value):
 
 
 def _safe_name(text, fallback=u"video", max_len=_NAME_MAX):
-    """清理成可用的文件名/目录名（去掉路径分隔符与控制字符）。"""
+    """清理成可用的文件名/目录名（去掉路径分隔符与控制字符）。
+
+    v0076：`max_len` 是 **字节** 上限，裁剪落在完整字符边界上。
+    """
     raw = (text or u"").strip()
     raw = _BAD_NAME_RE.sub(u"_", raw)
     raw = re.sub(r"\s+", u" ", raw).strip(u" .")
     if not raw:
         raw = fallback
-    return raw[:max_len]
+    return truncate_bytes(raw, max_len)
 
 
 def _safe_part(text, fallback=u"other"):
-    """子目录模板里的单个片段：不允许多余的分隔符与 ..。"""
+    """子目录模板里的单个片段：不允许多余的分隔符与 ..。
+
+    v0076：同样按字节裁（目录组件上限也是 255 字节，后面不拼后缀）。
+    """
     raw = _BAD_NAME_RE.sub(u"_", (text or u"").strip())
     raw = raw.strip(u" .")
     if raw in (u"", u".", u".."):
         return fallback
-    return raw[:_NAME_MAX]
+    return truncate_bytes(raw, _NAME_MAX)
 
 
 def _site_of(url):
@@ -3720,11 +3741,12 @@ class DownloadService(object):
             rendered = rendered.format(**tokens)
         rendered = re.sub(r"\s+", u" ", rendered or u"").strip()
         stem = _safe_name(rendered, u"video")
-        if not stem.lower().endswith(ext):
-            stem += ext
-        if len(stem) > _NAME_MAX + len(ext):
-            stem = stem[:len(stem) - len(ext)][:_NAME_MAX] + ext
-        return stem
+        # v0076：按字节裁主体，扩展名永远完整保留（裁掉扩展名的文件名
+        # 会让 FFmpeg 猜不出封装格式）。预算里已经扣掉 .dcpart 与判重后缀。
+        ext = ext or u""
+        if ext and stem.lower().endswith(ext):
+            stem = stem[:-len(ext)]
+        return truncate_bytes(stem, _name_budget(ext)) + ext
 
     def _final_path(self, job, ext):
         directory = job.output_dir or u""
@@ -3737,6 +3759,8 @@ class DownloadService(object):
         if not os.path.exists(candidate):
             return candidate
         base, suffix = os.path.splitext(name)
+        # v0076：这里的序号上限（199 → 「 (199)」6 字节）与
+        # _NAME_RESERVE_BYTES 里预留的判重字节数是同一笔账，改一处要同时改另一处。
         for index in range(2, 200):
             candidate = os.path.join(directory, u"%s (%d)%s" % (
                 base, index, suffix))

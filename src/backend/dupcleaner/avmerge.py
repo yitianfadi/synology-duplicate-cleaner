@@ -32,10 +32,10 @@ import uuid
 from . import config
 from .convert import parse_probe_text, parse_progress_line
 from .errors import ApiError, invalid, not_found
-from .fsutil import (check_path_safety, extension_of, has_symlink_component,
-                     is_dir_nofollow, is_hidden_name, is_regular_file,
-                     is_safe_dir_name, is_system_name, is_under, path_key,
-                     writable_dir)
+from .fsutil import (NAME_MAX_BYTES, check_path_safety, extension_of,
+                     has_symlink_component, is_dir_nofollow, is_hidden_name,
+                     is_regular_file, is_safe_dir_name, is_system_name,
+                     is_under, path_key, truncate_bytes, writable_dir)
 from .timeutil import display_time, iso_local
 from .video_similarity import (FFmpegTool, VideoSkip, VideoStopped,
                                VideoTimeout)
@@ -62,8 +62,19 @@ STAGE_LABELS = {
     "done": u"完成",
 }
 
-_NAME_MAX = 120
+# v0076：产物名长度按 **字节** 算——单个路径组件上限 255 字节，汉字占 3 字节。
+# 预算要扣掉写盘时额外拼上的两样：中间态后缀 `.dcpart`、判重后缀「 (999)」。
+_NAME_MAX = NAME_MAX_BYTES
+_PART_SUFFIX = u".dcpart"
+_NAME_RESERVE_BYTES = (len(_PART_SUFFIX.encode("utf-8"))
+                       + len(u" (999)".encode("utf-8")))
 _BAD_NAME_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
+
+
+def _name_budget(ext):
+    """产物名主体（不含扩展名）可用的字节数。"""
+    ext_bytes = len((ext or u"").encode("utf-8"))
+    return max(1, _NAME_MAX - _NAME_RESERVE_BYTES - ext_bytes)
 _FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s+fps\b", re.IGNORECASE)
 _AUDIO_PARAM_RE = re.compile(
     r"Audio:.*?(\d+)\s*Hz,\s*([^,]+),\s*([^,]+)", re.IGNORECASE)
@@ -109,7 +120,8 @@ def _clean_subdir(text):
     text = text.strip().strip("/")
     if not text or text in (".", "..") or "/" in text or "\\" in text:
         return config.AVMERGE_SUBDIR_DEFAULT
-    return text
+    # v0076：目录组件上限也是 255 字节，按字节裁且落在字符边界上。
+    return truncate_bytes(text, _NAME_MAX)
 
 
 def _concat_escape(path):
@@ -569,7 +581,7 @@ class AVMergeService(object):
         output_dir = self._resolve_output_dir(job, video_infos)
         target, overwrite = self._resolve_target(job, output_dir,
                                                  video_infos, container)
-        part = target + u".dcpart"
+        part = target + _PART_SUFFIX
         job._part_path = part
         job.output_name = os.path.basename(target)
         workdir = tempfile.mkdtemp(prefix="dcavmerge-")
@@ -866,8 +878,10 @@ class AVMergeService(object):
         text = template.replace("{name}", stem).replace(
             "{date}", time.strftime("%Y%m%d"))
         text = _BAD_NAME_RE.sub("_", text).strip(" .") or (stem or u"merged")
-        text = text[:_NAME_MAX]
         ext = ".mkv" if container == "mkv" else ".mp4"
+        # v0076：先定扩展名再按字节裁主体（预算已扣掉 .dcpart 与判重后缀），
+        # 扩展名永远完整保留。
+        text = truncate_bytes(text, _name_budget(ext))
         target = os.path.join(output_dir, text + ext)
         overwrite = (options.get("overwrite")
                      or settings.get("avmerge_overwrite")
