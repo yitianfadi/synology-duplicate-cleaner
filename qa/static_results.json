@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-06T23:18:29+0800",
+  "generated_at": "2026-12-11T22:57:05+0800",
   "summary": {
     "PASS": 271,
     "FAIL": 0,
@@ -28,7 +28,7 @@
       "id": "BE-FILE-COUNT",
       "name": "后端 Python 文件数",
       "status": "INFO",
-      "detail": "102"
+      "detail": "103"
     },
     {
       "id": "BE-SRC-HYGIENE",
@@ -52,7 +52,7 @@
       "id": "BE-UNITTEST-LOG",
       "name": "unittest 结果",
       "status": "INFO",
-      "detail": "Ran 1078 tests in 254.939s"
+      "detail": "Ran 1109 tests in 258.204s"
     },
     {
       "id": "BE-NO-AUTODELETE",
@@ -1520,7 +1520,7 @@
     },
     {
       "id": "SPK-DIST",
-      "name": "构建产物存在（DuplicateCleaner-1.1.0-0075.spk）",
+      "name": "构建产物存在（DuplicateCleaner-1.1.0-0076.spk）",
       "status": "PASS",
       "detail": ""
     },
@@ -1532,7 +1532,7 @@
     },
     {
       "id": "SPK-VERSION",
-      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0075）一致",
+      "name": "SPK INFO.version 与当前源码 APP_VERSION（1.1.0-0076）一致",
       "status": "PASS",
       "detail": ""
     },
