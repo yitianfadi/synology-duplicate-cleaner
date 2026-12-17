@@ -11,12 +11,14 @@
 
 from __future__ import absolute_import
 
+import time
 import unittest
 from unittest import mock
 
 from tests.helpers import Harness
 from tests.test_subtitles import SubtitleTestBase
 from tests.test_v0069_subtitle_delete import make_final_job
+from tests.test_v0071_crawl_jobs import CrawlCase
 
 from dupcleaner import config, subtitles
 from dupcleaner.errors import ApiError
@@ -63,6 +65,48 @@ class CrawlJobStatsTest(unittest.TestCase):
     def test_invalid_id_raises(self):
         with self.assertRaises(ApiError):
             self.store.crawl_job_stats(u"有 空格 ID")
+
+
+class CrawlStatsBackfillTest(CrawlCase):
+    """终态任务没有存量统计时，列表要现算回填。
+
+    回归一个真实 bug：`_new_progress` 曾带 `stats` 全 0 默认值，把「还没算过」
+    伪装成「算过且为 0」，终态任务的懒回填永远不触发，列表一直显示 0。
+    """
+
+    def test_done_job_backfills_when_no_stored_stats(self):
+        harness = self.harness()
+        job_id = "crawl-backfill0001"
+        now = time.time()
+        harness.store.save_crawl_job(job_id, {
+            "job_id": job_id, "status": "done",
+            "url": "http://127.0.0.1:1/", "scope": "site",
+            "categories": [], "resolve": True, "max_pages": None,
+            "max_items": None, "user": "admin", "message": u"采集完成",
+            "error_code": "", "error_message": "",
+            "created_epoch": now - 100, "started_epoch": now - 90,
+            "finished_epoch": now - 50, "updated_epoch": now - 50,
+            "pacing": {},
+            # 故意不带 stats —— 模拟升级前的老任务
+            "progress": {"status": "done", "items_found": 5},
+        })
+        for seq in range(5):
+            harness.store.add_crawl_item(job_id, seq, {
+                "category_key": "k%d" % (seq % 2),
+                "category_name": u"分类%d" % (seq % 2),
+                "page_no": 0, "item_id": "i%d" % seq,
+                "title": u"条目%d" % seq,
+                "media_url": ("http://127.0.0.1:1/m%d" % seq) if seq else u"",
+                "media_kind": "hls" if seq else u"",
+                "error": u"", "discovered_epoch": now - 60 + seq,
+            })
+        # 重启语义：新实例从库里加载；终态任务无存量统计 → 现算回填
+        child = harness.spawn()
+        rows = dict((row["job_id"], row)
+                    for row in child.service.list("admin")["jobs"])
+        self.assertIn(job_id, rows)
+        self.assertEqual(rows[job_id]["stats"],
+                         {"items": 5, "with_media": 4, "categories": 2})
 
 
 # ----------------------------------------------------------------------

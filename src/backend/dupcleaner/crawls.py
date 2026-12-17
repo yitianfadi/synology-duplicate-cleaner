@@ -263,9 +263,9 @@ def _new_progress(status=STATUS_QUEUED):
         "categories": [],
         "cursor": {"category_index": 0, "page_no": 0, "url": u""},
         "errors": 0,
-        # v0077：行内统计存量（{items, with_media, categories}）。终态任务在
-        # _finish 里算好随记录持久化；列表直接读，不再对所有任务做大 GROUP BY。
-        "stats": {"items": 0, "with_media": 0, "categories": 0},
+        # 注意：行内统计存量 progress.stats **不放这里**——放了会把「还没算过」
+        # 伪装成「算过且为 0」，终态任务的懒回填就永远不触发。stats 由
+        # _finish（终态）或 _stats_for（列表懒算）写入。
     }
 
 
