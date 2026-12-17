@@ -752,10 +752,12 @@ GET /api/downloads/crawls/{job_id}/categories
 - 任务还在 `queued`（尚未发现分类）时回空清单 + 全 0 `totals`，不是错误。
 
 任务列表那端不新开路由：`GET /api/downloads/crawls` 的每条快照多一个
-`stats` 键 —— `{"items": N, "with_media": N, "categories": N}`，由
-`store.crawl_category_totals(job_ids)` 一条 `GROUP BY job_id` 一起算出（任务上限
-就是 §20.1 的 `CRAWL_JOB_LIMIT`，不做 N+1）；查不到或查询异常时回全 0，
-**不许连累整个列表**。任务行据此显示「已采 N 条 · M 个分类 · 可下载 K 条」。
+`stats` 键 —— `{"items": N, "with_media": N, "categories": N}`。**v0077 起不再对所有
+任务的条目做一次大 `GROUP BY`**（条目多时很慢，现场表现为「采集任务加载超时」）：
+终态任务的统计在 `_finish` 时用 `store.crawl_job_stats(job_id)`（只聚合这一个任务）
+算好、随记录持久化进 `progress.stats`，列表直接读存量；排队 / 进行中的任务按
+**单个任务**现算并回填。查不到或查询异常时回全 0，**不许连累整个列表**。任务行
+据此显示「已采 N 条 · M 个分类 · 可下载 K 条」。
 
 界面口径：
 
@@ -789,6 +791,8 @@ purge 删记录与文件 / `delete_files=0` 留文件 / 先取消排队任务 / 
 `src/backend/tests/test_v0074_crawl_resume.py`（离线）：断在分类中间后续跑**一条不缺**且页号不串位、断点页 404 时退回第一页、cursor 序号与计划对不上时不当断点用、页数闸门续跑不重新放开、**停机中断回队列且不被清理**、显式取消仍是终态、排队中的任务停机原样不动。
 
 `src/backend/tests/test_v0074_crawl_categories.py`（离线，复用 v0071 的假站与假 catalog）：分类计数与库里条目逐条对得上、无可下载地址的分类照样列出（`with_media=0`）、重名分类 `label` 可区分、排队中的任务回空清单、未知任务 404、**跑到一半时计划里的分类以 `harvested=false` 出现**、`list()` 每行 `stats`、`store.crawl_category_totals` 跳过非法 ID、以及**路由顺序死线**（`/categories` 必须排在通配 `{job_id}` 之前）。
+
+`src/backend/tests/test_v0077_task_cleanup.py`（离线）：`store.crawl_job_stats` 只统计单个任务（条数 / 可下载 / 分类数对得上、空任务回全 0、非法 ID 报错），以及字幕清空与失败删除的回归（见字幕契约）。
 
 `src/backend/tests/test_v0071_crawl_jobs.py`（离线：`http.server` 假站 + 中文路径路由）：任务生命周期与 `progress` 计数、入口壳 → 落地 → 42 类 → 每类多页全入库、`max_pages=null` 不受 50 页限制、同域过滤计数、永远有下一页的假站触发 `safety_cap`、取消保留数据、换 service 实例（同库）重启续跑不重复入库、按分类成组导入（组名=分类名、`serial=true`、无地址分类跳过、**采集完不自动下发**）、中文入口路径必须 percent-encode 才命中。
 

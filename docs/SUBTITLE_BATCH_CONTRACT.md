@@ -557,12 +557,15 @@ CREATE TABLE IF NOT EXISTS subtitle_batches (
 - `POST /api/subtitles/batch-actions` 新增 `action: "delete"`（`job_ids` 非空、≤200；单条失败不影响其它）：
   `{ok, action:"delete", requested, succeeded, failed, results:[{job_id, ok, message}]}`。
 - `POST /api/subtitles/clear-finished`（管理员 + CSRF；body 可省略）：
-  `{"scope": "all|finished|done|failed|cancelled|failed_cancelled"}`，默认 `all`；
-  单次上限 `config.SUBTITLE_CLEAR_MAX = 500`；返回
-  `{ok, action:"clear_finished", scope, matched, affected, counts:{status: n}}`；未知 scope → 400 `INVALID_ARGUMENT`。
+  `{"scope": "all|finished|done|failed|cancelled|failed_cancelled"}`，默认 `all`。
+  **v0077 起清到空为止**：以前单次只删 `config.SUBTITLE_CLEAR_MAX = 500` 个，终态任务
+  多于这个数时点一次清不干净（界面「清完还在」）；现在 `SUBTITLE_CLEAR_MAX` 变成
+  **每批**的批量，分批循环删到没有匹配任务，批间释放锁。返回
+  `{ok, action:"clear_finished", scope, matched, affected, remaining, counts:{status: n}}`
+  （`remaining` = 清完仍剩下的匹配数，正常应为 0）；未知 scope → 400 `INVALID_ARGUMENT`。
 - `GET /api/subtitles/queue` 新增 `done_total` / `failed_total`（`failed_total` 含 cancelled），供「清空」按钮计数与置灰。
 - 任务快照（列表/详情）新增 `deletable: bool`。
-- 审计：`subtitle_delete`（requested/deleted/job_ids 前 20）、`subtitle_clear_finished`（scope/matched/deleted）。
+- 审计：`subtitle_delete`（requested/deleted/job_ids 前 20）、`subtitle_clear_finished`（scope/matched/deleted/remaining）、`subtitle_delete_failures`（selected/deleted/category/group_id）。
 
 **批次 / 批次组联动**：删除任务会把该 `job_id` 从批次记录 `job_ids` 中裁掉；批次为空时删除批次记录，
 并从批次组 `batch_ids` 摘掉，组内无批次时删除组记录 → 组视图的 `missing` 计数不再因用户删除而虚增。

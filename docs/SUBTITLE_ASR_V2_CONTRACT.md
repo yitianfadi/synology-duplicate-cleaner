@@ -37,7 +37,7 @@
   “无语音，已跳过，不参与自动重试”，避免无效排队；
 - 自动重试不消耗用户操作，失败清单里显示 `attempt` 与可重试标记。
 
-### 1.3 失败清单 / 导出 / 批量重试
+### 1.3 失败清单 / 导出 / 批量重试 / 批量删除
 
 - `GET /api/subtitles/failures?limit=&group_id=&category=&include_skipped=` →
   `{total, items[], categories{}, category_labels, retryable_categories}`；
@@ -46,7 +46,12 @@
 - `POST /api/subtitles/failures/retry` `{job_ids?[], group_id?, category?, force?}`：
   - 默认只重试可恢复分类；`force=true` 时连 no_speech/权限类也重试；
   - 返回 `{requeued, skipped:[{job_id,reason,category}], selected}`；
-- 任务中心「失败任务」面板支持分类过滤、包含无语音、单条/批量重试与强制重试。
+- `POST /api/subtitles/failures/delete` `{job_ids?[], group_id?, category?}`（**v0077**）：
+  - 不传 `job_ids` 时删**失败**任务，可按 `category` / `group_id` 过滤；不传过滤条件即删全部失败；
+  - 只删任务记录与任务目录，写回视频旁的字幕文件不动；进行中的任务不删；
+  - 返回 `{selected, deleted, remaining}`；
+- 任务中心「失败任务」面板支持分类过滤、包含无语音、单条/批量重试与强制重试，
+  以及**「删除当前筛选」/「删除全部失败」**两个批量删除按钮。
 
 ## 2. 资源管控 / 优先级 / ETA
 
