@@ -263,6 +263,9 @@ def _new_progress(status=STATUS_QUEUED):
         "categories": [],
         "cursor": {"category_index": 0, "page_no": 0, "url": u""},
         "errors": 0,
+        # v0077：行内统计存量（{items, with_media, categories}）。终态任务在
+        # _finish 里算好随记录持久化；列表直接读，不再对所有任务做大 GROUP BY。
+        "stats": {"items": 0, "with_media": 0, "categories": 0},
     }
 
 
@@ -1380,6 +1383,11 @@ class CatalogCrawlService(object):
         job.finished_epoch = time.time()
         job.progress["finished_epoch"] = job.finished_epoch
         job.updated_epoch = job.finished_epoch
+        # v0077：终态前把行内统计算准并随记录持久化，列表之后直接读存量。
+        try:
+            job.progress["stats"] = self.store.crawl_job_stats(job.job_id)
+        except Exception:
+            logger.exception(u"采集任务统计计算失败: %s", job.job_id)
         try:
             self.store.save_crawl_job(job.job_id, job.to_record())
         except Exception:
@@ -1580,6 +1588,29 @@ class CatalogCrawlService(object):
             raise invalid(u"%s 需在 %d–%d 之间或留空" % (label, low, high))
         return number
 
+    def _stats_for(self, job):
+        """列表行用的 ``{items, with_media, categories}``（v0077）。
+
+        终态任务读随记录持久化的存量（``_finish`` 时算好）；排队 / 进行中 /
+        还没存量的任务按**单个任务**现算并回填。这样列表不再对所有任务的条目
+        做一次大 ``GROUP BY``（条目多时很慢，现场表现为「采集任务加载超时」），
+        单次只扫一个任务自己的条目，毫秒级。
+        """
+        empty = {"items": 0, "with_media": 0, "categories": 0}
+        stats = job.progress.get("stats")
+        if job.status in FINAL_STATUSES and isinstance(stats, dict):
+            return dict(stats)
+        try:
+            stats = self.store.crawl_job_stats(job.job_id)
+        except Exception:
+            logger.exception(u"采集任务统计查询失败: %s", job.job_id)
+            if not isinstance(stats, dict):
+                stats = dict(empty)
+        if not isinstance(stats, dict):
+            stats = dict(empty)
+        job.progress["stats"] = dict(stats)
+        return dict(stats)
+
     def list(self, user):
         """列任务（新的在前）+ 界面预填用的 ``defaults``。
 
@@ -1593,20 +1624,10 @@ class CatalogCrawlService(object):
         with self._lock:
             jobs = list(self._jobs.values())
         jobs.sort(key=lambda job: job.created_epoch or 0, reverse=True)
-        # v0074：每行带「采到多少条 / 多少个分类 / 多少条能下」——一条 GROUP BY
-        # 把所有任务一起算完（任务数上限就是 CRAWL_JOB_LIMIT，不用怕 N+1）。
-        # 查询挂了也不能连累整个列表：统计缺失就按 0 显示。
-        try:
-            stats = self.store.crawl_category_totals(
-                [job.job_id for job in jobs])
-        except Exception:
-            logger.exception(u"采集任务统计查询失败")
-            stats = {}
         rows = []
         for job in jobs:
             data = job.snapshot()
-            data["stats"] = stats.get(job.job_id) or {
-                "items": 0, "with_media": 0, "categories": 0}
+            data["stats"] = self._stats_for(job)
             rows.append(data)
         return {"jobs": rows, "defaults": self.defaults()}
 

@@ -998,7 +998,7 @@
         </section>
         <section class="card subtitle-failures-panel" id="subtitleFailuresPanel" aria-labelledby="subtitleFailuresHeading">
           <div class="card-head">
-            <h2 id="subtitleFailuresHeading">失败任务（分类 / 导出 / 批量重试）</h2>
+            <h2 id="subtitleFailuresHeading">失败任务（分类 / 导出 / 批量重试 / 批量删除）</h2>
             <span class="muted" id="subtitleFailuresCount"></span>
             <button type="button" class="btn btn-ghost btn-sm" id="subtitleFailuresRefreshBtn">
               <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新
@@ -1019,6 +1019,8 @@
             <a class="btn btn-ghost btn-sm" id="subtitleFailuresExportBtn" href="/api/subtitles/failures/export" download>导出失败清单 CSV</a>
             <button type="button" class="btn btn-primary btn-sm" id="subtitleFailuresRetryBtn">批量重试（可恢复错误）</button>
             <button type="button" class="btn btn-ghost btn-sm" id="subtitleFailuresRetryForceBtn">强制重试全部</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="subtitleFailuresDeleteBtn">删除当前筛选</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="subtitleFailuresDeleteAllBtn">删除全部失败</button>
             <span class="muted" id="subtitleFailuresHint"></span>
           </div>
           <div class="state-box" id="subtitleFailuresLoading" hidden><span class="spinner" aria-hidden="true"></span>正在加载失败任务…</div>

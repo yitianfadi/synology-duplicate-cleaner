@@ -2564,6 +2564,33 @@ class Store(object):
                 "categories": stats["categories"]}
         return result
 
+    def crawl_job_stats(self, job_id):
+        """**单个任务**的 ``{items, with_media, categories}``（v0077）。
+
+        任务列表的行内统计以前用 ``crawl_category_totals`` 对所有任务的条目做
+        一次大 ``GROUP BY``——条目多时（采集任务上限 50 × 每任务 3 万条）很慢，
+        现场表现为「采集任务加载超时」。这里改成只聚合一个任务：最多扫它自己的
+        条目（≤30000），毫秒级。列表接口据此把统计从「一次大扫描」摊成
+        「终态读存量 + 单任务现算」。
+        """
+        job_id = self._check_generic_job_id(job_id)
+        row = self.db.query_one(
+            "SELECT COUNT(*) AS total,"
+            " SUM(CASE WHEN media_url IS NOT NULL AND media_url<>''"
+            "     THEN 1 ELSE 0 END) AS with_media,"
+            " COUNT(DISTINCT category_key) AS categories"
+            " FROM crawl_items WHERE job_id=?", (job_id,))
+        result = {"items": 0, "with_media": 0, "categories": 0}
+        if not row:
+            return result
+        for key, out in (("total", "items"), ("with_media", "with_media"),
+                         ("categories", "categories")):
+            try:
+                result[out] = int(row[key])
+            except (TypeError, ValueError, KeyError):
+                result[out] = 0
+        return result
+
 
     # ------------------------------------------------------------------
     # 字幕批次（schema v6 / docs/SUBTITLE_BATCH_CONTRACT.md §7.3）

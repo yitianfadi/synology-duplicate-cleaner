@@ -2129,6 +2129,68 @@ class SubtitleService(object):
         return {"requeued": requeued, "skipped": skipped,
                 "selected": len(selected)}
 
+    def delete_failures(self, user, job_ids=None, group_id=None,
+                        category=None):
+        """批量删除失败任务（v0077）。
+
+        - 显式 ``job_ids``：删这些（须是终态，进行中会被跳过）；
+        - 否则删**失败**任务，可按 ``category`` / ``group_id`` 过滤；
+          不传过滤条件就是删全部失败。
+        只删任务记录与任务目录；写回视频旁的字幕文件不动（与 delete_jobs 一致）。
+        分批删除、批间释放锁，避免一个请求长时间独占。
+        """
+        if category is not None and \
+                category not in config.SUBTITLE_FAILURE_CATEGORIES:
+            raise invalid(u"失败分类非法")
+        with self._lock:
+            jobs = list(self._jobs.values())
+        selected = []
+        if isinstance(job_ids, list) and job_ids:
+            wanted = set(str(item) for item in job_ids)
+            for job in jobs:
+                if job.job_id in wanted:
+                    selected.append(job)
+        else:
+            for job in jobs:
+                if job.status != STATUS_FAILED:
+                    continue
+                if group_id is not None and job.group_id != group_id:
+                    continue
+                if category is not None and \
+                        (job.failure_category or "unknown") != category:
+                    continue
+                selected.append(job)
+        removed = 0
+        batch = 200
+        index = 0
+        while index < len(selected):
+            chunk = selected[index:index + batch]
+            index += batch
+            round_removed = 0
+            with self._lock:
+                for job in chunk:
+                    if self._jobs.get(job.job_id) is not job:
+                        continue        # 已被别处删掉
+                    if job.status not in FINISHED_STATUSES:
+                        continue        # 进行中不删（安全兜底）
+                    try:
+                        self._remove_job_record_locked(job)
+                        round_removed += 1
+                    except Exception:  # pragma: no cover - 防御性兜底
+                        continue
+                if round_removed:
+                    self._queue = deque(item for item in self._queue
+                                        if item in self._jobs)
+            removed += round_removed
+        with self._lock:
+            remaining = sum(1 for job in selected
+                            if self._jobs.get(job.job_id) is job)
+        self.store.audit("subtitle_delete_failures", user or "", {
+            "selected": len(selected), "deleted": removed,
+            "category": category or u"", "group_id": group_id or u""})
+        return {"action": "delete_failures", "selected": len(selected),
+                "deleted": removed, "remaining": remaining}
+
     def set_priority(self, job_id, top=False, priority=None):
         """调整队列优先级：top=true 置顶（1000），或显式 0..1000。"""
         job = self._get_job(job_id)
@@ -2352,37 +2414,55 @@ class SubtitleService(object):
                 "results": results}
 
     def clear_finished(self, user, scope="all"):
-        """v0069：按范围一键删除终态字幕任务（单次上限 SUBTITLE_CLEAR_MAX）。"""
+        """v0069：按范围一键删除终态字幕任务。
+
+        v0077：改成**清到空为止**。以前单次只删 ``SUBTITLE_CLEAR_MAX``（500）个，
+        终态任务多于这个数时点一次清不干净，界面「清完还在」。现在分批循环删除，
+        直到没有匹配任务；``SUBTITLE_CLEAR_MAX`` 变成**每批**的批量（批间释放锁，
+        不让一个请求长时间独占）。``hard_cap`` 只是防异常空转的总闸。
+        """
         statuses = self._delete_scope_statuses(scope)
-        cap = max(1, int(getattr(config, "SUBTITLE_CLEAR_MAX", 500) or 500))
-        with self._lock:
-            candidates = [job for job in self._jobs.values()
-                          if job.status in statuses]
-        candidates.sort(key=lambda item: item.created_epoch or 0)
-        matched = len(candidates)
-        removed = 0
-        with self._lock:
-            for job in candidates[:cap]:
-                if self._jobs.get(job.job_id) is not job:
-                    continue
-                try:
-                    self._remove_job_record_locked(job)
-                    removed += 1
-                except Exception:  # pragma: no cover - 防御性兜底
-                    continue
-            if removed:
-                self._queue = deque(item for item in self._queue
-                                    if item in self._jobs)
+        batch = max(1, int(getattr(config, "SUBTITLE_CLEAR_MAX", 500) or 500))
+        hard_cap = batch * 40                 # 安全总闸：正常到不了这里
         scope_name = scope or "all"
         with self._lock:
+            matched = sum(1 for job in self._jobs.values()
+                          if job.status in statuses)
+        removed = 0
+        while removed < hard_cap:
+            with self._lock:
+                candidates = [job for job in self._jobs.values()
+                              if job.status in statuses]
+                if not candidates:
+                    break
+                candidates.sort(key=lambda item: item.created_epoch or 0)
+                round_removed = 0
+                for job in candidates[:batch]:
+                    if self._jobs.get(job.job_id) is not job:
+                        continue
+                    try:
+                        self._remove_job_record_locked(job)
+                        round_removed += 1
+                    except Exception:  # pragma: no cover - 防御性兜底
+                        continue
+                if round_removed:
+                    self._queue = deque(item for item in self._queue
+                                        if item in self._jobs)
+            if not round_removed:
+                break                         # 一个都删不动，别再空转
+            removed += round_removed
+        with self._lock:
+            remaining = sum(1 for job in self._jobs.values()
+                            if job.status in statuses)
             counts = self._status_counts()
             for job in self._jobs.values():
                 counts[job.status] = counts.get(job.status, 0) + 1
         result = {"action": "clear_finished", "scope": scope_name,
                   "matched": matched, "affected": removed,
-                  "counts": counts}
+                  "remaining": remaining, "counts": counts}
         self.store.audit("subtitle_clear_finished", user or "", {
-            "scope": scope_name, "matched": matched, "deleted": removed})
+            "scope": scope_name, "matched": matched, "deleted": removed,
+            "remaining": remaining})
         return result
 
     def get_file(self, job_id, name):

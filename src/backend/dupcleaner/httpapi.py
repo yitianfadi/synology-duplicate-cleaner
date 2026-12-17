@@ -273,6 +273,9 @@ class Api(object):
              self._subtitle_failures_export, False),
             ("POST", re.compile(r"^/api/subtitles/failures/retry$"),
              self._subtitle_failures_retry, False),
+            # v0077：批量删除失败任务（当前筛选 / 全部）
+            ("POST", re.compile(r"^/api/subtitles/failures/delete$"),
+             self._subtitle_failures_delete, False),
             ("POST", re.compile(r"^/api/subtitles/batch-actions$"),
              self._subtitle_batch_actions, False),
             # v0069：一键清空已完成/失败/已取消（不删除视频旁字幕文件）
@@ -1599,6 +1602,21 @@ class Api(object):
             group_id=body.get("group_id") if isinstance(body.get("group_id"), str) else None,
             category=body.get("category") if isinstance(body.get("category"), str) else None,
             force=body.get("force") is True)
+        payload = {"ok": True}
+        payload.update(result)
+        return json_response(payload)
+
+    def _subtitle_failures_delete(self, request, session, params):
+        """v0077：批量删除失败任务（当前筛选 / 全部；不传 category 即全部）。"""
+        service = self._require_subtitle_admin(session)
+        body = _json_body(request)
+        if not isinstance(body, dict):
+            raise invalid(u"请求体必须是 JSON 对象")
+        result = service.delete_failures(
+            session.user,
+            job_ids=body.get("job_ids") if isinstance(body.get("job_ids"), list) else None,
+            group_id=body.get("group_id") if isinstance(body.get("group_id"), str) else None,
+            category=body.get("category") if isinstance(body.get("category"), str) else None)
         payload = {"ok": True}
         payload.update(result)
         return json_response(payload)

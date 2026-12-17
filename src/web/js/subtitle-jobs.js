@@ -156,10 +156,15 @@ function populateSubtitleFailureFilter(categories) {
   els.subtitleFailureFilter.dataset.filled = '1';
 }
 
+// 当前筛选下的失败任务总数（渲染时更新；删除确认框用它报数）。
+var subtitleFailuresTotal = 0;
+
 function renderSubtitleFailures(data) {
   if (!els.subtitleFailuresList) { return; }
   clear(els.subtitleFailuresList);
   var items = data.items || [];
+  subtitleFailuresTotal = Number(data.total || 0);
+  if (!isFinite(subtitleFailuresTotal)) { subtitleFailuresTotal = items.length; }
   setHidden(els.subtitleFailuresEmpty, items.length > 0);
   if (els.subtitleFailuresCount) {
     setText(els.subtitleFailuresCount,
@@ -237,6 +242,48 @@ export async function subtitleFailuresRetry(force) {
     await loadSubtitleJobs({ silent: true });
   } catch (err) {
     toast(errorMessage(err, '批量重试失败，请稍后重试。'), 'error', 6000);
+  }
+}
+
+/**
+ * 批量删除失败任务（v0077）。
+ * useFilter=true：按当前所选失败分类删；false：删全部失败（忽略筛选）。
+ * 只删任务记录与任务目录，写回视频旁的字幕文件不动。
+ */
+export async function subtitleFailuresDelete(useFilter) {
+  var filterEl = els.subtitleFailureFilter;
+  var category = useFilter && filterEl ? filterEl.value : '';
+  var categoryLabel = category;
+  if (category && filterEl && typeof filterEl.selectedIndex === 'number'
+      && filterEl.options[filterEl.selectedIndex]) {
+    categoryLabel = filterEl.options[filterEl.selectedIndex].textContent
+      || category;
+  }
+  var title = category
+    ? '删除当前筛选的 ' + fmtInt(subtitleFailuresTotal) + ' 个失败任务？'
+    : '删除全部失败任务？';
+  var message = (category
+      ? '只删除「' + categoryLabel + '」这一类失败任务的记录与任务目录；'
+      : '删除所有失败任务的记录与任务目录（不受分类筛选影响）；')
+    + '写回视频目录的字幕文件不会被删除。删除后不能恢复，也不能再重试。';
+  var ok = await confirmDialog({
+    title: title, message: message, confirmText: '删除', danger: true
+  });
+  if (!ok) { return; }
+  var body = {};
+  if (category) { body.category = category; }
+  try {
+    var res = await api('/api/subtitles/failures/delete', {
+      method: 'POST', body: body, timeout: 60000
+    });
+    var remaining = Number((res && res.remaining) || 0);
+    toast('已删除 ' + fmtInt((res && res.deleted) || 0) + ' 个失败任务'
+      + (remaining > 0 ? '，还有 ' + fmtInt(remaining) + ' 个没删掉' : ''),
+      remaining > 0 ? 'info' : 'success', 6000);
+    await loadSubtitleFailures();
+    await loadSubtitleJobs({ silent: true });
+  } catch (err) {
+    toast(errorMessage(err, '批量删除失败任务失败，请稍后重试。'), 'error', 6000);
   }
 }
 
@@ -549,7 +596,10 @@ async function subtitleClearFinished(kind) {
     var res = await api('/api/subtitles/clear-finished', {
       method: 'POST', body: { scope: conf.scope }, timeout: 180000
     });
-    toast('已清空 ' + fmtInt(res.affected || 0) + ' 个字幕任务', 'success', 6000);
+    var remaining = Number(res.remaining || 0);
+    toast('已清空 ' + fmtInt(res.affected || 0) + ' 个字幕任务'
+      + (remaining > 0 ? '，还有 ' + fmtInt(remaining) + ' 个没删掉' : ''),
+      remaining > 0 ? 'info' : 'success', 6000);
     subtitleSelectedSet().clear();
     state.subtitleJobs.clearCounts = null;
     await loadSubtitleJobs({ silent: true });
@@ -1676,6 +1726,16 @@ export function initSubtitleJobs() {
   if (els.subtitleFailuresRetryForceBtn) {
     els.subtitleFailuresRetryForceBtn.addEventListener('click', function () {
       subtitleFailuresRetry(true);
+    });
+  }
+  if (els.subtitleFailuresDeleteBtn) {
+    els.subtitleFailuresDeleteBtn.addEventListener('click', function () {
+      subtitleFailuresDelete(true);
+    });
+  }
+  if (els.subtitleFailuresDeleteAllBtn) {
+    els.subtitleFailuresDeleteAllBtn.addEventListener('click', function () {
+      subtitleFailuresDelete(false);
     });
   }
   if (els.subtitleWatchScanBtn) {

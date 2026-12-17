@@ -165,6 +165,7 @@ export var IDS = ('loginView loginForm loginUsername loginPassword loginOtp logi
   'subtitleFailuresRefreshBtn subtitleFailureFilter ' +
   'subtitleFailureIncludeSkipped subtitleFailuresExportBtn ' +
   'subtitleFailuresRetryBtn subtitleFailuresRetryForceBtn ' +
+  'subtitleFailuresDeleteBtn subtitleFailuresDeleteAllBtn ' +
   'subtitleFailuresHint subtitleFailuresLoading subtitleFailuresEmpty ' +
   'subtitleFailuresList ' +
   'subtitleFilterBar subtitleJobSearch subtitleJobStatusFilter ' +
